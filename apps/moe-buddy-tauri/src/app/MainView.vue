@@ -16,7 +16,25 @@ import {
 } from '../core/buddy';
 import { chatStatusAllowsSend } from '../core/chatStatus';
 import { resolveComposerKey } from '../core/composer';
+import {
+  diagnosticStatusTone,
+  feedActionOnJump,
+  feedActionOnNewEvents,
+  feedFollowAfterUserScroll,
+  initialDiagnosticsFeedFollow,
+  isFeedAtBottom,
+  type DiagnosticsFeedFollow,
+  type DiagnosticsFeedGeometry,
+  type DiagnosticsFeedScrollBehavior,
+} from '../core/diagnosticsFeed';
 import MaterialPanel from './MaterialPanel.vue';
+import BaseButton from './base/BaseButton.vue';
+import BaseCard from './base/BaseCard.vue';
+import BaseDialog from './base/BaseDialog.vue';
+import BaseField from './base/BaseField.vue';
+import BasePill from './base/BasePill.vue';
+import EmptyState from './base/EmptyState.vue';
+import NoteText from './base/NoteText.vue';
 import { DraftSyncQueue } from '../core/draftSync';
 import {
   closeDialogBody,
@@ -2638,6 +2656,52 @@ async function refreshDiagnostics(): Promise<void> {
 }
 
 /**
+ * 诊断日志台吸附：状态转移与动作选择收口在 core/diagnosticsFeed 纯函数，
+ * 这里只转发滚动几何与 reduced-motion 偏好。程序平滑滚动进行中的事件
+ * 不参与“上翻暂停”判定，避免动画回放被误判；滚轮或指针按下即收回豁免。
+ */
+const diagnosticsFeedEl = ref<HTMLElement | null>(null);
+const diagnosticsFeedFollow = ref<DiagnosticsFeedFollow>(initialDiagnosticsFeedFollow());
+let diagnosticsFeedProgrammaticScroll = false;
+
+function prefersReducedMotion(): boolean {
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+function diagnosticsFeedGeometry(el: HTMLElement): DiagnosticsFeedGeometry {
+  return { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight };
+}
+
+function scrollDiagnosticsFeedToLatest(behavior: DiagnosticsFeedScrollBehavior): void {
+  void nextTick(() => {
+    const el = diagnosticsFeedEl.value;
+    if (el === null) return;
+    diagnosticsFeedProgrammaticScroll = behavior === 'smooth';
+    el.scrollTo({ top: el.scrollHeight, behavior });
+  });
+}
+
+function onDiagnosticsFeedScroll(): void {
+  const el = diagnosticsFeedEl.value;
+  if (el === null) return;
+  if (diagnosticsFeedProgrammaticScroll) {
+    if (isFeedAtBottom(diagnosticsFeedGeometry(el))) diagnosticsFeedProgrammaticScroll = false;
+    return;
+  }
+  diagnosticsFeedFollow.value = feedFollowAfterUserScroll(diagnosticsFeedGeometry(el));
+}
+
+function onDiagnosticsFeedUserIntent(): void {
+  diagnosticsFeedProgrammaticScroll = false;
+}
+
+function jumpToLatestDiagnostics(): void {
+  // 先恢复吸附让入口立即消失；平滑滚动由豁免窗口保护，结束后贴底判定一致。
+  diagnosticsFeedFollow.value = 'follow';
+  scrollDiagnosticsFeedToLatest(feedActionOnJump(prefersReducedMotion()).behavior);
+}
+
+/**
  * 伙伴动作的恢复凭据：派发时的伙伴、注册表修订、作用域代际与本地编辑代际。
  * 只比较 ID 不够：同 ID 新修订、切换后继续编辑、撤权都必须拒绝恢复旧稿。
  */
@@ -3459,6 +3523,22 @@ watch(activeSessionId, () => {
   archiveArmed.value = false;
 });
 
+// 面板重开视为重新进入日志台：复位为吸附态并瞬时定位到最新事件。
+watch(activePanel, (panel) => {
+  if (panel !== 'diagnostics') return;
+  diagnosticsFeedFollow.value = initialDiagnosticsFeedFollow();
+  scrollDiagnosticsFeedToLatest('auto');
+});
+
+// 快照刷新带来新事件时按吸附状态跟随；paused 时不拖动视口，交给“回到最新”。
+watch(
+  () => diagnostics.value.length,
+  () => {
+    const action = feedActionOnNewEvents(diagnosticsFeedFollow.value, prefersReducedMotion());
+    if (action.scroll) scrollDiagnosticsFeedToLatest(action.behavior);
+  },
+);
+
 onMounted(() => {
   void initialize();
 });
@@ -3630,7 +3710,7 @@ onBeforeUnmount(() => {
         <div v-else-if="connectionState === 'failed'" class="center-state">
           <p class="center-title">无法连接桌面宿主</p>
           <p class="muted">{{ fatalMessage }}</p>
-          <button type="button" class="btn primary" @click="initialize">重试连接</button>
+          <BaseButton variant="primary" @click="initialize">重试连接</BaseButton>
         </div>
 
         <template v-else>
@@ -3660,27 +3740,27 @@ onBeforeUnmount(() => {
               <p>平凡的小事，也值得被认真听见。</p>
             </div>
             <div class="heading-actions">
-              <button
-                type="button"
-                class="btn quiet"
+              <BaseButton
+                variant="quiet"
                 :disabled="busy || revoked || closeConfirmation"
                 @click="requestClose"
               >
                 关闭聊天
-              </button>
-              <button type="button" class="btn quiet" @click="requestPage('buddies')">
-                <svg class="icon" aria-hidden="true"><use href="#mb-icon-buddy" /></svg>
+              </BaseButton>
+              <BaseButton variant="quiet" @click="requestPage('buddies')">
+                <template #icon>
+                  <svg class="icon" aria-hidden="true"><use href="#mb-icon-buddy" /></svg>
+                </template>
                 <span>{{ activeBuddy ? buddyName(activeBuddy) : '选择伙伴' }}</span>
                 <span class="muted" aria-hidden="true">⌄</span>
-              </button>
+              </BaseButton>
             </div>
           </header>
           <div v-if="revoked" class="page-content">
-            <div class="empty-state revoked-state">
-              <p class="empty-title">授权已撤回</p>
+            <EmptyState class="revoked-state" title="授权已撤回">
               <p>聊天记录、草稿、模型配置与记忆列表已从界面清空。</p>
               <p>此页面不提供重新授权入口。</p>
-            </div>
+            </EmptyState>
           </div>
           <div v-else class="chat-body">
             <aside
@@ -3746,24 +3826,22 @@ onBeforeUnmount(() => {
                     </small>
                   </div>
                 </div>
-                <button
+                <BaseButton
                   v-if="activeSession !== null && !activeSession.archived"
-                  type="button"
-                  class="btn quiet"
+                  variant="quiet"
                   :disabled="archiveBlockReason !== null"
                   :title="archiveBlockReason ?? undefined"
                   @click="requestArchiveSession"
                 >
                   归档会话
-                </button>
+                </BaseButton>
               </div>
 
               <div ref="messagesEl" class="messages" aria-live="polite">
-                <div v-if="messages.length === 0" class="empty-state">
-                  <p class="empty-title">还没有消息</p>
+                <EmptyState v-if="messages.length === 0" title="还没有消息">
                   <p>这里只展示桌面宿主返回的内容，前端不会模拟回复。</p>
                   <p>Enter 发送，Shift+Enter 换行。</p>
-                </div>
+                </EmptyState>
                 <article
                   v-for="(message, index) in messages"
                   :key="index"
@@ -3821,15 +3899,15 @@ onBeforeUnmount(() => {
                   />
                   <div class="composer-bottom">
                     <small>Enter 发送 · Shift+Enter 换行</small>
-                    <button
-                      class="btn primary"
+                    <BaseButton
+                      variant="primary"
                       type="submit"
                       :disabled="!canSend"
                       :title="sendBlockade ?? undefined"
                     >
                       发送
                       <svg class="icon" aria-hidden="true"><use href="#mb-icon-send" /></svg>
-                    </button>
+                    </BaseButton>
                   </div>
                 </form>
                 <p class="composer-caption">
@@ -3857,26 +3935,25 @@ onBeforeUnmount(() => {
               <p>在这里认识、选择和照顾你的伙伴。</p>
             </div>
             <div class="buddy-actions heading-actions">
-              <button
-                type="button"
-                class="btn primary"
+              <BaseButton
+                variant="primary"
                 :disabled="createBuddyBlockReason !== null || buddyCreateOpen"
                 :title="createBuddyBlockReason ?? undefined"
                 @click="openBuddyCreate"
               >
-                <svg class="icon" aria-hidden="true"><use href="#mb-icon-plus" /></svg>
+                <template #icon>
+                  <svg class="icon" aria-hidden="true"><use href="#mb-icon-plus" /></svg>
+                </template>
                 新建伙伴
-              </button>
-              <button
+              </BaseButton>
+              <BaseButton
                 v-if="activeBuddy !== null"
-                type="button"
-                class="btn"
                 :disabled="buddyActionBlockReason !== null || buddyRenameOpen"
                 :title="buddyActionBlockReason ?? undefined"
                 @click="openBuddyRename"
               >
                 伙伴改名
-              </button>
+              </BaseButton>
             </div>
           </header>
           <div class="page-content">
@@ -3893,16 +3970,17 @@ onBeforeUnmount(() => {
                 <svg class="hero-cat"><use href="#mb-cat" /></svg>
               </div>
               <div class="section-label">我的伙伴 <span>{{ buddies.length }}</span></div>
-              <div v-if="buddies.length === 0" class="empty-state">
-                <p class="empty-title">还没有伙伴</p>
+              <EmptyState v-if="buddies.length === 0" title="还没有伙伴">
                 <p>桌面宿主尚未签发任何伙伴；用右上角「新建伙伴」开始第一段陪伴。</p>
-              </div>
+              </EmptyState>
               <div class="buddy-grid">
-                <article
+                <BaseCard
                   v-for="buddy in buddies"
                   :key="buddy.id"
-                  class="card buddy-card buddy-chip"
-                  :class="{ active: buddy.id === activeBuddyId, selected: buddy.id === activeBuddyId }"
+                  as="article"
+                  class="buddy-card buddy-chip"
+                  :selected="buddy.id === activeBuddyId"
+                  :class="{ active: buddy.id === activeBuddyId }"
                 >
                   <div class="row">
                     <span class="avatar" aria-hidden="true">{{ buddyName(buddy).slice(0, 1) }}</span>
@@ -3910,7 +3988,7 @@ onBeforeUnmount(() => {
                       <h3 class="buddy-name">{{ buddyName(buddy) }}</h3>
                       <small class="muted">独立记忆与会话</small>
                     </div>
-                    <span v-if="buddy.id === activeBuddyId" class="pill">当前伙伴</span>
+                    <BasePill v-if="buddy.id === activeBuddyId">当前伙伴</BasePill>
                   </div>
                   <details class="buddy-detail">
                     <summary>实例详情</summary>
@@ -3930,39 +4008,37 @@ onBeforeUnmount(() => {
                   </details>
                   <div class="buddy-card-foot">
                     <div class="row">
-                      <button
-                        type="button"
-                        class="btn"
+                      <BaseButton
                         :disabled="buddyActionBlockReason !== null || buddy.id === activeBuddyId || busy"
                         :title="buddyActionBlockReason ?? undefined"
                         @click="switchToBuddy(buddy.id)"
                       >
                         {{ buddy.id === activeBuddyId ? '当前伙伴' : '选择伙伴' }}
-                      </button>
-                      <button
+                      </BaseButton>
+                      <BaseButton
                         v-if="buddy.id === activeBuddyId"
-                        type="button"
-                        class="btn quiet"
+                        variant="quiet"
                         @click="requestPage('chat')"
                       >
                         去聊天
-                      </button>
+                      </BaseButton>
                     </div>
                   </div>
-                </article>
+                </BaseCard>
               </div>
-              <p class="note buddy-identity" role="status">
-                <svg class="icon" aria-hidden="true"><use href="#mb-icon-lock" /></svg>
+              <NoteText class="buddy-identity" role="status">
+                <template #icon>
+                  <svg class="icon" aria-hidden="true"><use href="#mb-icon-lock" /></svg>
+                </template>
                 <span>
                   当前伙伴：{{ activeBuddy ? buddyName(activeBuddy) : '未签发' }}。
                   实例身份由受信服务签发；API Key 与发送许可只属于当前伙伴本次进程，不随伙伴复制或恢复。新伙伴从自己的故事开始，不会继承其他伙伴的私密记忆。
                 </span>
-              </p>
+              </NoteText>
             </template>
 
             <section v-if="!revoked && buddyCreateOpen" class="buddy-form" aria-label="新建伙伴">
-              <label>
-                伙伴名称
+              <BaseField label="伙伴名称">
                 <input
                   v-model="buddyForm.label"
                   type="text"
@@ -3970,9 +4046,8 @@ onBeforeUnmount(() => {
                   :placeholder="`最多 ${BUDDY_LABEL_MAX} 个 Unicode 字符`"
                   @input="buddyError = null"
                 />
-              </label>
-              <label>
-                伙伴人设
+              </BaseField>
+              <BaseField label="伙伴人设">
                 <textarea
                   v-model="buddyForm.persona"
                   rows="3"
@@ -3980,21 +4055,20 @@ onBeforeUnmount(() => {
                   :placeholder="`最多 ${BUDDY_PERSONA_MAX_CHARS} 个字符；不继承任何旧伙伴的私密经历`"
                   @input="buddyError = null"
                 />
-              </label>
-              <p class="muted">
+              </BaseField>
+              <p class="panel-note">
                 新实例 ID、私有域与归属由受信注册服务裁决；前端不提供 ID、路径、继承来源或权限字段。
               </p>
               <div class="panel-actions">
-                <button type="button" class="btn quiet" :disabled="busy" @click="cancelBuddyCreate">取消</button>
-                <button type="button" class="btn primary" :disabled="!canMutate" @click="submitBuddyCreate">
+                <BaseButton variant="quiet" :disabled="busy" @click="cancelBuddyCreate">取消</BaseButton>
+                <BaseButton variant="primary" :disabled="!canMutate" @click="submitBuddyCreate">
                   创建伙伴
-                </button>
+                </BaseButton>
               </div>
             </section>
 
             <section v-if="!revoked && buddyRenameOpen && activeBuddy !== null" class="buddy-form" aria-label="伙伴改名">
-              <label>
-                新的伙伴名称
+              <BaseField label="新的伙伴名称">
                 <input
                   v-model="buddyRenameLabel"
                   type="text"
@@ -4002,13 +4076,13 @@ onBeforeUnmount(() => {
                   :placeholder="`最多 ${BUDDY_LABEL_MAX} 个 Unicode 字符`"
                   @input="buddyError = null"
                 />
-              </label>
-              <p class="muted">改名只推进伙伴档案版本，不改变实例 ID、人设、模型配置或已有会话归属。</p>
+              </BaseField>
+              <p class="panel-note">改名只推进伙伴档案版本，不改变实例 ID、人设、模型配置或已有会话归属。</p>
               <div class="panel-actions">
-                <button type="button" class="btn quiet" :disabled="busy" @click="cancelBuddyRename">取消</button>
-                <button type="button" class="btn primary" :disabled="!canMutate" @click="submitBuddyRename">
+                <BaseButton variant="quiet" :disabled="busy" @click="cancelBuddyRename">取消</BaseButton>
+                <BaseButton variant="primary" :disabled="!canMutate" @click="submitBuddyRename">
                   保存名称
-                </button>
+                </BaseButton>
               </div>
             </section>
 
@@ -4029,11 +4103,13 @@ onBeforeUnmount(() => {
               <p>为陪伴添一点新模样，还是熟悉的那个它。</p>
             </div>
             <div class="heading-actions">
-              <button type="button" class="btn quiet" @click="showPet">
-                <svg class="icon" aria-hidden="true"><use href="#mb-icon-window" /></svg>
+              <BaseButton variant="quiet" @click="showPet">
+                <template #icon>
+                  <svg class="icon" aria-hidden="true"><use href="#mb-icon-window" /></svg>
+                </template>
                 显示宠物
-              </button>
-              <button type="button" class="btn quiet" @click="togglePetPause">{{ pauseLabel }}</button>
+              </BaseButton>
+              <BaseButton variant="quiet" @click="togglePetPause">{{ pauseLabel }}</BaseButton>
             </div>
           </header>
           <div class="page-content">
@@ -4045,13 +4121,13 @@ onBeforeUnmount(() => {
                 <strong>一点陪伴，一点可爱</strong>
                 <small>实际外观以桌面宠物窗口为准</small>
               </div>
-              <section class="card appearance-card">
+              <BaseCard as="section" class="appearance-card">
                 <div class="section-title">
                   <div>
                     <h2>素材与动作</h2>
                     <p>从本地素材包，为伙伴换个模样。</p>
                   </div>
-                  <span class="pill neutral">仅本地</span>
+                  <BasePill tone="neutral">仅本地</BasePill>
                 </div>
                 <MaterialPanel
                   v-if="!revoked"
@@ -4060,12 +4136,14 @@ onBeforeUnmount(() => {
                   :page-hidden="activePage !== 'appearance'"
                 />
                 <p v-else class="muted">授权已撤回，素材面板不可用。</p>
-              </section>
+              </BaseCard>
             </div>
-            <p class="note appearance-note">
-              <svg class="icon" aria-hidden="true"><use href="#mb-icon-info" /></svg>
+            <NoteText class="appearance-note">
+              <template #icon>
+                <svg class="icon" aria-hidden="true"><use href="#mb-icon-info" /></svg>
+              </template>
               更换外观不会改变伙伴的身份、记忆或人设。素材选择只在本次运行中生效。
-            </p>
+            </NoteText>
           </div>
         </section>
 
@@ -4081,23 +4159,23 @@ onBeforeUnmount(() => {
               <p>属于 {{ activeBuddy ? buddyName(activeBuddy) : '当前伙伴' }} 的私密记忆，由你查看与整理。</p>
             </div>
             <div class="heading-actions">
-              <button
-                type="button"
-                class="btn quiet"
+              <BaseButton
+                variant="quiet"
                 :disabled="panelBusy || managementExitConfirmation !== null"
                 @click="requestPage('chat')"
               >
                 返回聊天
-              </button>
-              <button
-                type="button"
-                class="btn quiet"
+              </BaseButton>
+              <BaseButton
+                variant="quiet"
                 :disabled="!panelActionsAllowed || panelBusy"
                 @click="refreshMemories"
               >
-                <svg class="icon" aria-hidden="true"><use href="#mb-icon-refresh" /></svg>
+                <template #icon>
+                  <svg class="icon" aria-hidden="true"><use href="#mb-icon-refresh" /></svg>
+                </template>
                 刷新列表
-              </button>
+              </BaseButton>
             </div>
           </header>
           <div class="page-content">
@@ -4105,8 +4183,7 @@ onBeforeUnmount(() => {
               <p v-if="panelNotice" class="panel-message" role="status">{{ panelNotice }}</p>
               <div class="panel-body">
                 <div class="memory-toolbar">
-                  <label class="grow">
-                    检索
+                  <BaseField class="grow" label="检索">
                     <input
                       v-model="memoryQuery"
                       type="search"
@@ -4114,15 +4191,13 @@ onBeforeUnmount(() => {
                       @input="noteManagementInteraction"
                       @keyup.enter="searchMemories"
                     />
-                  </label>
-                  <button
-                    type="button"
-                    class="btn"
+                  </BaseField>
+                  <BaseButton
                     :disabled="!panelActionsAllowed || panelBusy"
                     @click="searchMemories"
                   >
                     检索
-                  </button>
+                  </BaseButton>
                 </div>
 
                 <div class="memory-layout">
@@ -4130,10 +4205,9 @@ onBeforeUnmount(() => {
                     <p v-if="memoryError" class="chat-failure" role="alert">{{ memoryError }}</p>
                     <p v-if="memoryNotice" class="panel-message" role="status">{{ memoryNotice }}</p>
                     <p class="memory-count">共 {{ memories.length }} 条获准展示的记忆</p>
-                    <div v-if="memories.length === 0" class="empty-state">
-                      <p class="empty-title">还没有可展示的记忆</p>
+                    <EmptyState v-if="memories.length === 0" title="还没有可展示的记忆">
                       <p>属于当前伙伴的私密记忆会出现在这里。先在右侧记下一件小事，或刷新列表看看。</p>
-                    </div>
+                    </EmptyState>
                     <ul v-else class="memory-list">
                       <li v-for="memory in memories" :key="memory.id">
                         <div class="memory-text">
@@ -4143,31 +4217,30 @@ onBeforeUnmount(() => {
                           </span>
                         </div>
                         <div class="memory-actions">
-                          <button type="button" class="btn quiet" :disabled="!canMutate" @click="beginEditMemory(memory)">
+                          <BaseButton variant="quiet" :disabled="!canMutate" @click="beginEditMemory(memory)">
                             编辑
-                          </button>
+                          </BaseButton>
                           <template v-if="isMemoryDeleteArmed(deleteArm, memory)">
-                            <button type="button" class="btn quiet" :disabled="panelBusy" @click="cancelDeleteMemory">
+                            <BaseButton variant="quiet" :disabled="panelBusy" @click="cancelDeleteMemory">
                               取消
-                            </button>
-                            <button
-                              type="button"
-                              class="btn danger"
+                            </BaseButton>
+                            <BaseButton
+                              variant="danger"
                               :disabled="!canMutate"
                               @click="confirmDeleteMemory(memory)"
                             >
                               确认删除
-                            </button>
+                            </BaseButton>
                           </template>
-                          <button
+                          <BaseButton
                             v-else
-                            type="button"
-                            class="btn quiet danger-link"
+                            variant="quiet"
+                            class="danger-link"
                             :disabled="!canMutate"
                             @click="requestDeleteMemory(memory)"
                           >
                             删除
-                          </button>
+                          </BaseButton>
                         </div>
                       </li>
                     </ul>
@@ -4179,50 +4252,51 @@ onBeforeUnmount(() => {
                       <p v-else-if="memoryEditStale" class="chat-warning">
                         该记忆版本已变化；保存会被拒绝，当前编辑草稿仍保留。
                       </p>
-                      <label>
-                        编辑记忆
+                      <BaseField label="编辑记忆">
                         <textarea
                           v-model="memoryDraft"
                           rows="3"
                           :disabled="!canMutate"
                           @input="noteManagementInteraction"
                         />
-                      </label>
+                      </BaseField>
                       <div class="panel-actions">
-                        <button type="button" class="btn quiet" :disabled="panelBusy" @click="cancelMemoryEdit">
+                        <BaseButton variant="quiet" :disabled="panelBusy" @click="cancelMemoryEdit">
                           取消编辑
-                        </button>
-                        <button type="button" class="btn primary" :disabled="!canMutate" @click="saveMemory">
+                        </BaseButton>
+                        <BaseButton variant="primary" :disabled="!canMutate" @click="saveMemory">
                           保存修改
-                        </button>
+                        </BaseButton>
                       </div>
                     </div>
                   </div>
 
                   <div class="remember-form">
                     <h3>一件想记住的事</h3>
-                    <label class="grow">
-                      新增私密记忆
+                    <BaseField class="grow" label="新增私密记忆">
                       <textarea
                         v-model="rememberDraft"
                         rows="5"
                         :disabled="!panelActionsAllowed || panelBusy || commandUnconfirmed"
                         @input="noteManagementInteraction"
                       />
-                    </label>
-                    <button
-                      type="button"
-                      class="btn primary"
+                    </BaseField>
+                    <BaseButton
+                      variant="primary"
                       :disabled="!canMutate || rememberDraft.trim().length === 0"
                       @click="rememberMemory"
                     >
-                      <svg class="icon" aria-hidden="true"><use href="#mb-icon-plus" /></svg>
+                      <template #icon>
+                        <svg class="icon" aria-hidden="true"><use href="#mb-icon-plus" /></svg>
+                      </template>
                       记住
-                    </button>
-                    <p class="note">
-                      <svg class="icon" aria-hidden="true"><use href="#mb-icon-lock" /></svg>
+                    </BaseButton>
+                    <NoteText>
+                      <template #icon>
+                        <svg class="icon" aria-hidden="true"><use href="#mb-icon-lock" /></svg>
+                      </template>
                       仅属于当前伙伴的私密记忆；不会自动共享给其他伙伴或服务。
-                    </p>
+                    </NoteText>
                   </div>
                 </div>
               </div>
@@ -4245,18 +4319,17 @@ onBeforeUnmount(() => {
               <p>为 {{ activeBuddy ? buddyName(activeBuddy) : '当前伙伴' }} 设置模型、人设与发送许可。</p>
             </div>
             <div class="heading-actions">
-              <span class="pill neutral">
+              <BasePill tone="neutral">
                 <svg class="icon icon-sm" aria-hidden="true"><use href="#mb-icon-lock" /></svg>
                 {{ externalTransmissionAllowed ? '已允许发送' : '尚未允许发送' }}
-              </span>
-              <button
-                type="button"
-                class="btn quiet"
+              </BasePill>
+              <BaseButton
+                variant="quiet"
                 :disabled="panelBusy || managementExitConfirmation !== null"
                 @click="requestPage('chat')"
               >
                 返回聊天
-              </button>
+              </BaseButton>
             </div>
           </header>
           <div class="page-content">
@@ -4274,10 +4347,9 @@ onBeforeUnmount(() => {
 
                 <section class="panel-block">
                   <h3>可用预设</h3>
-                  <div v-if="presets.length === 0" class="empty-state">
-                    <p class="empty-title">还没有可用预设</p>
+                  <EmptyState v-if="presets.length === 0" title="还没有可用预设">
                     <p>桌面宿主尚未返回预设；可以直接在下方填写自定义连接。</p>
-                  </div>
+                  </EmptyState>
                   <ul v-else class="preset-list">
                     <li
                       v-for="preset in presets"
@@ -4289,22 +4361,19 @@ onBeforeUnmount(() => {
                         <p class="muted">{{ preset.provider }} · {{ preset.model }}</p>
                         <p class="muted endpoint">{{ preset.endpoint }}</p>
                       </div>
-                      <button
-                        type="button"
-                        class="btn"
+                      <BaseButton
                         :disabled="!canMutate || preset.id === activePreset"
                         @click="selectPreset(preset)"
                       >
                         {{ preset.id === activePreset ? '当前预设' : '使用此预设' }}
-                      </button>
+                      </BaseButton>
                     </li>
                   </ul>
                 </section>
 
                 <form class="panel-form" @submit.prevent="applyModelSettings">
                   <h3>模型配置与发送许可</h3>
-                  <label>
-                    端点
+                  <BaseField label="端点">
                     <input
                       v-model="modelForm.endpoint"
                       type="url"
@@ -4312,25 +4381,23 @@ onBeforeUnmount(() => {
                       :disabled="!canMutate"
                       @input="onModelIdentityInput"
                     />
-                  </label>
-                  <label>
-                    模型
+                  </BaseField>
+                  <BaseField label="模型">
                     <input
                       v-model="modelForm.model"
                       type="text"
                       :disabled="!canMutate"
                       @input="onModelIdentityInput"
                     />
-                  </label>
-                  <label>
-                    人设
+                  </BaseField>
+                  <BaseField label="人设">
                     <textarea
                       v-model="modelForm.persona"
                       rows="3"
                       :disabled="!canMutate"
                       @input="noteModelInteraction"
                     />
-                  </label>
+                  </BaseField>
                   <label class="checkbox-row">
                     <input
                       v-model="modelForm.allowTransmission"
@@ -4340,8 +4407,7 @@ onBeforeUnmount(() => {
                     />
                     允许本次请求向端点发送人设、获准私密记忆和当前会话内容
                   </label>
-                  <label>
-                    API Key
+                  <BaseField label="API Key">
                     <input
                       v-model="modelForm.apiKeyInput"
                       type="password"
@@ -4354,7 +4420,7 @@ onBeforeUnmount(() => {
                           : '未配置；留空表示不使用'
                       "
                     />
-                  </label>
+                  </BaseField>
                   <label class="checkbox-row">
                     <input
                       v-model="modelForm.clearApiKey"
@@ -4364,18 +4430,17 @@ onBeforeUnmount(() => {
                     />
                     本次不使用 / 清除 API Key（以空串显式替换）
                   </label>
-                  <p class="muted">API Key 只用于本次桌面宿主进程，不写入快照或本地存储；应用成功后密码框会清空。</p>
-                  <p class="muted">配置 API Key 不等于允许外传；许可仅覆盖上方列出的内容。</p>
+                  <p class="panel-note">API Key 只用于本次桌面宿主进程，不写入快照或本地存储；应用成功后密码框会清空。</p>
+                  <p class="panel-note">配置 API Key 不等于允许外传；许可仅覆盖上方列出的内容。</p>
                   <div class="panel-actions">
-                    <button
-                      type="button"
-                      class="btn quiet"
+                    <BaseButton
+                      variant="quiet"
                       :disabled="!canMutate || !modelPanelDirty"
                       @click="resetModelForm"
                     >
                       放弃修改
-                    </button>
-                    <button type="submit" class="btn primary" :disabled="!canMutate">应用配置</button>
+                    </BaseButton>
+                    <BaseButton variant="primary" type="submit" :disabled="!canMutate">应用配置</BaseButton>
                   </div>
                 </form>
               </div>
@@ -4398,54 +4463,61 @@ onBeforeUnmount(() => {
               <p>需要排查问题时，在这里查看获准展示的事件。</p>
             </div>
             <div class="heading-actions">
-              <button
-                type="button"
-                class="btn quiet"
+              <BaseButton
+                variant="quiet"
                 :disabled="panelBusy || managementExitConfirmation !== null"
                 @click="requestPage('chat')"
               >
                 返回聊天
-              </button>
-              <button
-                type="button"
-                class="btn quiet"
+              </BaseButton>
+              <BaseButton
+                variant="quiet"
                 :disabled="!panelActionsAllowed || panelBusy"
                 @click="refreshDiagnostics"
               >
-                <svg class="icon" aria-hidden="true"><use href="#mb-icon-refresh" /></svg>
+                <template #icon>
+                  <svg class="icon" aria-hidden="true"><use href="#mb-icon-refresh" /></svg>
+                </template>
                 刷新诊断
-              </button>
+              </BaseButton>
             </div>
           </header>
           <div class="page-content">
             <section v-if="activePanel === 'diagnostics'" class="panel-shell" aria-label="运行诊断">
               <p v-if="panelNotice" class="panel-message" role="status">{{ panelNotice }}</p>
               <div class="panel-body">
-                <p class="muted">只展示宿主授权的有界诊断；Gap 由宿主提示显式说明。流程完成与消息实际写入分别呈现。</p>
-                <div v-if="diagnostics.length === 0" class="empty-state">
-                  <p class="empty-title">还没有可展示的诊断事件</p>
+                <p class="panel-note">只展示宿主授权的有界诊断；Gap 由宿主提示显式说明。流程完成与消息实际写入分别呈现。</p>
+                <EmptyState v-if="diagnostics.length === 0" title="还没有可展示的诊断事件">
                   <p>本次运行暂无获准展示的事件；聊过几句或点「刷新诊断」后再来看看。</p>
-                </div>
-                <!-- 四列诊断恢复样稿的表头语义：序号 / 运行 / 事件 / 状态。 -->
-                <div v-else class="diagnostic-card">
-                  <table class="diagnostic-table">
-                    <thead>
-                      <tr>
-                        <th scope="col">序号</th>
-                        <th scope="col">运行</th>
-                        <th scope="col">事件</th>
-                        <th scope="col">状态</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr v-for="item in diagnostics" :key="item.sequence">
-                        <td class="diag-seq">#{{ item.sequence }}</td>
-                        <td>{{ item.run }}</td>
-                        <td>{{ item.event }}</td>
-                        <td class="diag-status">{{ item.status }}</td>
-                      </tr>
-                    </tbody>
-                  </table>
+                </EmptyState>
+                <!-- 诊断日志台：最新在底部，贴底自动吸附；上翻暂停吸附并给出“回到最新”入口。 -->
+                <div v-else class="diagnostic-feed-stack">
+                  <div
+                    ref="diagnosticsFeedEl"
+                    class="diagnostic-feed"
+                    role="log"
+                    aria-label="获准展示的诊断事件"
+                    @scroll="onDiagnosticsFeedScroll"
+                    @wheel="onDiagnosticsFeedUserIntent"
+                    @pointerdown="onDiagnosticsFeedUserIntent"
+                  >
+                    <ol class="diagnostic-list">
+                      <li v-for="item in diagnostics" :key="item.sequence" class="diagnostic-line">
+                        <span class="diag-seq">#{{ item.sequence }}</span>
+                        <span class="diag-run" :title="item.run">{{ item.run }}</span>
+                        <span class="diag-event" :title="item.event">{{ item.event }}</span>
+                        <span class="diag-status" :data-tone="diagnosticStatusTone(item.status)">{{ item.status }}</span>
+                      </li>
+                    </ol>
+                  </div>
+                  <button
+                    v-if="diagnosticsFeedFollow === 'paused'"
+                    type="button"
+                    class="diagnostic-jump"
+                    @click="jumpToLatestDiagnostics"
+                  >
+                    回到最新
+                  </button>
                 </div>
                 <div class="divider"></div>
                 <div class="diagnostics-foot">
@@ -4464,10 +4536,10 @@ onBeforeUnmount(() => {
         <div v-if="revokeArmed" class="inline-confirm" role="alertdialog" aria-label="撤回授权确认">
           <p>撤回后将清空界面展示的聊天与草稿，并且不能在此重新授权。</p>
           <div class="inline-confirm-actions">
-            <button type="button" class="btn quiet" :disabled="busy" @click="revokeArmed = false">取消</button>
-            <button type="button" class="btn danger" :disabled="busy" @click="confirmRevoke">
+            <BaseButton variant="quiet" :disabled="busy" @click="revokeArmed = false">取消</BaseButton>
+            <BaseButton variant="danger" :disabled="busy" @click="confirmRevoke">
               确认撤回
-            </button>
+            </BaseButton>
           </div>
         </div>
 
@@ -4476,106 +4548,84 @@ onBeforeUnmount(() => {
             归档后仍可显式选择查看，但不能发送或继续编辑草稿；不会回收原文或删除会话，本阶段不提供解归档。
           </p>
           <div class="inline-confirm-actions">
-            <button type="button" class="btn quiet" :disabled="busy" @click="archiveArmed = false">取消</button>
-            <button type="button" class="btn danger" :disabled="busy" @click="confirmArchiveSession">
+            <BaseButton variant="quiet" :disabled="busy" @click="archiveArmed = false">取消</BaseButton>
+            <BaseButton variant="danger" :disabled="busy" @click="confirmArchiveSession">
               确认归档
-            </button>
+            </BaseButton>
           </div>
         </div>
 
-        <div v-if="closeConfirmation" class="dialog-backdrop">
-          <div
-            class="dialog"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="close-dialog-title"
-            aria-describedby="close-dialog-body"
-          >
-            <h2 id="close-dialog-title">{{ closeDialogTitle(closeIntent) }}</h2>
-            <p id="close-dialog-body">{{ closeDialogBody(closeIntent) }}</p>
-            <div class="dialog-actions">
-              <button type="button" class="btn quiet" :disabled="busy" @click="resolveClose(false)">取消</button>
-              <button type="button" class="btn danger" :disabled="busy" @click="resolveClose(true)">
-                {{ closeDialogConfirmLabel(closeIntent) }}
-              </button>
-            </div>
-          </div>
-        </div>
+        <BaseDialog
+          v-if="closeConfirmation"
+          labelledby="close-dialog-title"
+          describedby="close-dialog-body"
+        >
+          <h2 id="close-dialog-title">{{ closeDialogTitle(closeIntent) }}</h2>
+          <p id="close-dialog-body">{{ closeDialogBody(closeIntent) }}</p>
+          <template #actions>
+            <BaseButton variant="quiet" :disabled="busy" @click="resolveClose(false)">取消</BaseButton>
+            <BaseButton variant="danger" :disabled="busy" @click="resolveClose(true)">
+              {{ closeDialogConfirmLabel(closeIntent) }}
+            </BaseButton>
+          </template>
+        </BaseDialog>
 
-        <div v-if="managementExitConfirmation !== null" class="dialog-backdrop">
-          <div
-            class="dialog"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="management-exit-title"
-            aria-describedby="management-exit-body"
-          >
-            <h2 id="management-exit-title">
-              {{ closeDialogTitle(managementExitConfirmation.intent) }}
-            </h2>
-            <p id="management-exit-body">
-              {{ managementExitBody(snapshot?.managementDraft.dirty === true, managementExitConfirmation.intent) }}
-            </p>
-            <div class="dialog-actions">
-              <button type="button" class="btn quiet" :disabled="busy" @click="resolveManagementExit(false)">取消</button>
-              <button type="button" class="btn danger" :disabled="busy" @click="resolveManagementExit(true)">
-                {{ managementExitConfirmLabel(snapshot?.managementDraft.dirty === true) }}
-              </button>
-            </div>
-          </div>
-        </div>
+        <BaseDialog
+          v-if="managementExitConfirmation !== null"
+          labelledby="management-exit-title"
+          describedby="management-exit-body"
+        >
+          <h2 id="management-exit-title">
+            {{ closeDialogTitle(managementExitConfirmation.intent) }}
+          </h2>
+          <p id="management-exit-body">
+            {{ managementExitBody(snapshot?.managementDraft.dirty === true, managementExitConfirmation.intent) }}
+          </p>
+          <template #actions>
+            <BaseButton variant="quiet" :disabled="busy" @click="resolveManagementExit(false)">取消</BaseButton>
+            <BaseButton variant="danger" :disabled="busy" @click="resolveManagementExit(true)">
+              {{ managementExitConfirmLabel(snapshot?.managementDraft.dirty === true) }}
+            </BaseButton>
+          </template>
+        </BaseDialog>
 
-        <div v-if="pendingPanelLeave !== null" class="dialog-backdrop">
-          <div
-            class="dialog"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="leave-dialog-title"
-            aria-describedby="leave-dialog-body"
-          >
-            <h2 id="leave-dialog-title">放弃未保存的编辑？</h2>
-            <p id="leave-dialog-body">
-              {{ pendingLeaveDescription }}选择“继续编辑”会保留当前草稿和页面。
-            </p>
-            <div class="dialog-actions">
-              <button type="button" class="btn quiet" @click="cancelPanelLeave">继续编辑</button>
-              <button type="button" class="btn danger" @click="confirmPanelLeave">放弃并离开</button>
-            </div>
-          </div>
-        </div>
+        <BaseDialog v-if="pendingPanelLeave !== null" labelledby="leave-dialog-title" describedby="leave-dialog-body">
+          <h2 id="leave-dialog-title">放弃未保存的编辑？</h2>
+          <p id="leave-dialog-body">
+            {{ pendingLeaveDescription }}选择“继续编辑”会保留当前草稿和页面。
+          </p>
+          <template #actions>
+            <BaseButton variant="quiet" @click="cancelPanelLeave">继续编辑</BaseButton>
+            <BaseButton variant="danger" @click="confirmPanelLeave">放弃并离开</BaseButton>
+          </template>
+        </BaseDialog>
 
-        <div v-if="pendingMemoryEditSwitch !== null" class="dialog-backdrop">
-          <div
-            class="dialog"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="memory-switch-title"
-            aria-describedby="memory-switch-body"
-          >
-            <h2 id="memory-switch-title">放弃未保存的编辑？</h2>
-            <p id="memory-switch-body">
-              当前记忆编辑尚未保存。选择“继续编辑”会保留当前草稿与编辑目标；确认放弃后才会切换到另一条记忆。
-            </p>
-            <div class="dialog-actions">
-              <button
-                type="button"
-                class="btn quiet"
-                data-testid="memory-switch-cancel"
-                @click="cancelMemoryEditSwitch"
-              >
-                继续编辑
-              </button>
-              <button
-                type="button"
-                class="btn danger"
-                data-testid="memory-switch-confirm"
-                @click="confirmMemoryEditSwitch"
-              >
-                放弃并切换
-              </button>
-            </div>
-          </div>
-        </div>
+        <BaseDialog
+          v-if="pendingMemoryEditSwitch !== null"
+          labelledby="memory-switch-title"
+          describedby="memory-switch-body"
+        >
+          <h2 id="memory-switch-title">放弃未保存的编辑？</h2>
+          <p id="memory-switch-body">
+            当前记忆编辑尚未保存。选择“继续编辑”会保留当前草稿与编辑目标；确认放弃后才会切换到另一条记忆。
+          </p>
+          <template #actions>
+            <BaseButton
+              variant="quiet"
+              data-testid="memory-switch-cancel"
+              @click="cancelMemoryEditSwitch"
+            >
+              继续编辑
+            </BaseButton>
+            <BaseButton
+              variant="danger"
+              data-testid="memory-switch-confirm"
+              @click="confirmMemoryEditSwitch"
+            >
+              放弃并切换
+            </BaseButton>
+          </template>
+        </BaseDialog>
         </template>
       </main>
     </div>
@@ -4627,7 +4677,7 @@ onBeforeUnmount(() => {
 }
 
 .center-title {
-  font-size: 17px;
+  font-size: var(--font-size-17);
   font-weight: 600;
 }
 
@@ -4700,7 +4750,7 @@ onBeforeUnmount(() => {
 
 .nav-label {
   margin: 0 13px 11px;
-  font-size: 10px;
+  font-size: var(--font-size-10);
   letter-spacing: 0.15em;
   color: #87917f;
 }
@@ -4721,11 +4771,11 @@ onBeforeUnmount(() => {
   width: 100%;
   padding: 12px 13px;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   background: none;
   text-align: left;
   color: #727f70;
-  font-size: 13px;
+  font-size: var(--font-size-13);
   font-weight: 500;
   transition: background 0.16s, color 0.16s, box-shadow 0.16s;
 }
@@ -4762,14 +4812,14 @@ onBeforeUnmount(() => {
 
 .companion-mini strong {
   display: block;
-  font-size: 12px;
+  font-size: var(--font-size-12);
   overflow-wrap: anywhere;
 }
 
 .companion-mini small {
   display: block;
   color: var(--muted);
-  font-size: 10px;
+  font-size: var(--font-size-10);
 }
 
 .avatar {
@@ -4781,7 +4831,7 @@ onBeforeUnmount(() => {
   background: #e4eadc;
   color: var(--moss);
   flex-shrink: 0;
-  font-size: 14px;
+  font-size: var(--font-size-14);
   font-weight: 600;
   overflow: hidden;
 }
@@ -4794,7 +4844,7 @@ onBeforeUnmount(() => {
 .avatar-sm {
   width: 30px;
   height: 30px;
-  border-radius: 10px;
+  border-radius: var(--radius-control);
 }
 
 .avatar-sm svg {
@@ -4829,7 +4879,7 @@ onBeforeUnmount(() => {
   gap: 6px;
   border: 0;
   background: none;
-  font-size: 11px;
+  font-size: var(--font-size-11);
   color: #7c8578;
   padding: 5px;
   border-radius: 8px;
@@ -4856,7 +4906,7 @@ onBeforeUnmount(() => {
   border-radius: 8px;
   background: none;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--font-size-11);
 }
 
 .sidebar-revoke .icon {
@@ -4891,7 +4941,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 10px;
-  font-size: 11px;
+  font-size: var(--font-size-11);
   color: var(--muted);
   white-space: nowrap;
 }
@@ -4907,7 +4957,7 @@ onBeforeUnmount(() => {
   gap: 8px;
   flex-wrap: wrap;
   justify-content: flex-end;
-  font-size: 11px;
+  font-size: var(--font-size-11);
   min-width: 0;
 }
 
@@ -4980,7 +5030,7 @@ onBeforeUnmount(() => {
 .archived-banner {
   margin: 0;
   padding: 10px 30px;
-  font-size: 12px;
+  font-size: var(--font-size-12);
   line-height: 1.7;
   overflow-wrap: anywhere;
 }
@@ -5028,7 +5078,7 @@ onBeforeUnmount(() => {
   background: none;
   border-radius: 8px;
   padding: 3px 10px;
-  font-size: 11px;
+  font-size: var(--font-size-11);
   white-space: nowrap;
 }
 
@@ -5068,7 +5118,7 @@ onBeforeUnmount(() => {
 .page-heading p {
   margin: 5px 0 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--font-size-12);
 }
 
 .chat-heading {
@@ -5103,45 +5153,7 @@ onBeforeUnmount(() => {
   min-height: 0;
 }
 
-.btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  min-height: 38px;
-  padding: 8px 14px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--surface);
-  color: var(--ink);
-  white-space: nowrap;
-  font-size: 12px;
-  font-weight: 600;
-  transition: background 0.16s, color 0.16s, box-shadow 0.16s;
-}
-
-.btn:hover {
-  background: #f0f4ed;
-  border-color: #cdd9c8;
-}
-
-.btn.primary {
-  background: var(--moss);
-  border-color: var(--moss);
-  color: #fff;
-}
-
-.btn.primary:hover {
-  background: var(--moss-deep);
-}
-
-.btn.quiet {
-  background: transparent;
-}
-
-.btn.danger {
-  color: var(--danger);
-}
+/* .btn 基础样式与变体由 src/app/base/BaseButton.vue 收口；这里只保留上下文尺寸覆盖。 */
 
 button {
   font: inherit;
@@ -5153,7 +5165,7 @@ button:disabled {
   opacity: 0.45;
 }
 
-/* 管理与表单按钮统一走 .btn；这里只保留图标按钮等少量例外样式。 */
+/* 管理与表单按钮统一走 BaseButton；这里只保留图标按钮等少量例外样式。 */
 
 .icon-btn {
   display: grid;
@@ -5181,30 +5193,23 @@ button:disabled {
   text-underline-offset: 3px;
 }
 
-.pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 9px;
-  border-radius: 6px;
-  background: var(--moss-soft);
-  color: var(--moss);
-  font-size: 11px;
-  white-space: nowrap;
-}
-
-.pill.neutral {
-  background: #f0f2ed;
-  color: #69756b;
-}
+/* .pill 由 base/BasePill.vue 收口。 */
 
 .micro {
-  font-size: 11px;
+  font-size: var(--font-size-11);
   letter-spacing: 0.08em;
 }
 
 .muted {
   color: var(--muted);
+}
+
+/* 表单与面板内的说明性小字：11px、行高 1.8、去默认边距；正文/标题/统计类文字不套用。 */
+.panel-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--font-size-11);
+  line-height: 1.8;
 }
 
 .row {
@@ -5214,14 +5219,7 @@ button:disabled {
   min-width: 0;
 }
 
-.note {
-  color: var(--muted);
-  font-size: 11px;
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  line-height: 1.8;
-}
+/* .note 排版基样式在 base/NoteText.vue；图标尺寸随本视图的 .icon 体系。 */
 
 .note .icon {
   width: 15px;
@@ -5233,7 +5231,7 @@ button:disabled {
   display: flex;
   align-items: center;
   gap: 10px;
-  font-size: 11px;
+  font-size: var(--font-size-11);
   color: var(--muted);
   margin: 0 0 13px;
 }
@@ -5245,12 +5243,7 @@ button:disabled {
   flex: 1;
 }
 
-.card {
-  border: 1px solid var(--line);
-  border-radius: 16px;
-  background: var(--surface);
-  padding: 24px;
-}
+/* .card 基样式在 base/BaseCard.vue；这里是卡片在伙伴页的内容覆盖。 */
 
 .section-title {
   display: flex;
@@ -5262,13 +5255,13 @@ button:disabled {
 
 .section-title h2 {
   margin: 0;
-  font-size: 17px;
+  font-size: var(--font-size-17);
   letter-spacing: -0.2px;
 }
 
 .section-title p {
   margin: 5px 0 0;
-  font-size: 12px;
+  font-size: var(--font-size-12);
   color: var(--muted);
 }
 
@@ -5303,7 +5296,7 @@ button:disabled {
 }
 
 .session-top strong {
-  font-size: 11px;
+  font-size: var(--font-size-11);
   color: var(--muted);
   font-weight: 500;
   letter-spacing: 0.1em;
@@ -5350,7 +5343,7 @@ button:disabled {
 
 .session-name {
   display: block;
-  font-size: 12px;
+  font-size: var(--font-size-12);
   font-weight: 500;
   overflow-wrap: anywhere;
 }
@@ -5367,7 +5360,7 @@ button:disabled {
 }
 
 .session-flag {
-  font-size: 10px;
+  font-size: var(--font-size-10);
   color: #8a6a33;
   background: var(--warn-soft);
   border-radius: 5px;
@@ -5375,7 +5368,7 @@ button:disabled {
 }
 
 .session-status {
-  font-size: 10px;
+  font-size: var(--font-size-10);
   color: #899282;
 }
 
@@ -5397,7 +5390,7 @@ button:disabled {
 }
 
 .session-empty {
-  font-size: 11px;
+  font-size: var(--font-size-11);
   color: var(--muted);
   line-height: 1.7;
   display: block;
@@ -5406,7 +5399,7 @@ button:disabled {
 
 .session-bottom {
   padding: 15px 6px 0;
-  font-size: 10px;
+  font-size: var(--font-size-10);
   color: #8d9787;
   border-top: 1px solid var(--line);
   margin: 12px 0 0;
@@ -5437,12 +5430,12 @@ button:disabled {
 }
 
 .conversation-head strong {
-  font-size: 13px;
+  font-size: var(--font-size-13);
   overflow-wrap: anywhere;
 }
 
 .conversation-head small {
-  font-size: 10px;
+  font-size: var(--font-size-10);
   color: #829076;
   display: flex;
   align-items: center;
@@ -5456,29 +5449,12 @@ button:disabled {
   padding: 28px 30px 20px;
 }
 
-.empty-state {
-  display: grid;
-  gap: 6px;
-  align-content: center;
-  justify-items: center;
-  text-align: center;
-  padding: 30px 20px;
-  color: var(--muted);
-  font-size: 12px;
-  min-height: 160px;
-}
-
-.empty-title {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--ink);
-  margin: 0;
-}
+/* .empty-state / .empty-title 基样式在 base/EmptyState.vue。 */
 
 .revoked-state {
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 16px;
+  border-radius: var(--radius-card);
 }
 
 .message {
@@ -5495,7 +5471,7 @@ button:disabled {
 
 .message-meta {
   margin: 0 0 6px 2px;
-  font-size: 10px;
+  font-size: var(--font-size-10);
   color: #919a8a;
 }
 
@@ -5505,8 +5481,8 @@ button:disabled {
   background: var(--surface);
   border: 1px solid #e8ecdf;
   line-height: 1.9;
-  font-size: 13px;
-  box-shadow: 0 2px 4px rgba(46, 79, 40, 0.06);
+  font-size: var(--font-size-13);
+  box-shadow: var(--shadow-soft);
 }
 
 .bubble .text {
@@ -5546,7 +5522,7 @@ button:disabled {
   border-radius: 15px;
   background: var(--surface);
   padding: 12px 15px 11px;
-  box-shadow: 0 4px 16px rgba(62, 80, 37, 0.02);
+  box-shadow: var(--shadow-raised);
 }
 
 .composer:focus-within {
@@ -5564,7 +5540,7 @@ button:disabled {
   min-height: 56px;
   max-height: 160px;
   padding: 3px 1px;
-  font-size: 13px;
+  font-size: var(--font-size-13);
   background: none;
   color: var(--ink);
 }
@@ -5585,7 +5561,7 @@ button:disabled {
 }
 
 .composer-bottom small {
-  font-size: 10px;
+  font-size: var(--font-size-10);
   color: #98a18e;
 }
 
@@ -5600,7 +5576,7 @@ button:disabled {
 }
 
 .composer-caption {
-  font-size: 10px;
+  font-size: var(--font-size-10);
   color: #8d9785;
   margin: 10px 0 0;
   text-align: center;
@@ -5611,6 +5587,7 @@ button:disabled {
 .buddy-hero {
   background: #eaf0e1;
   border: 1px solid #dce6d2;
+  /* radius-exempt：样稿规定的 18px 展示面圆角，非卡片体系，保持视觉零变化。 */
   border-radius: 18px;
   padding: 27px 30px;
   display: flex;
@@ -5631,7 +5608,7 @@ button:disabled {
 
 .buddy-hero p {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--font-size-12);
   color: #7c886e;
   max-width: 380px;
 }
@@ -5649,13 +5626,14 @@ button:disabled {
   gap: 16px;
 }
 
-.buddy-card {
+/* 与 BaseCard 的 .card 同元素覆盖时用双类提高优先级，避免依赖样式注入顺序。 */
+.card.buddy-card {
   padding: 22px;
   min-width: 0;
 }
 
-.buddy-card.selected,
-.buddy-card.active {
+.card.buddy-card.selected,
+.card.buddy-card.active {
   border-color: #9cb48c;
   box-shadow: inset 0 0 0 1px #bed0af;
 }
@@ -5683,7 +5661,7 @@ button:disabled {
 
 .buddy-detail summary {
   cursor: pointer;
-  font-size: 11px;
+  font-size: var(--font-size-11);
   color: var(--muted);
   padding: 2px 0;
   width: fit-content;
@@ -5706,7 +5684,7 @@ button:disabled {
 .buddy-detail-line {
   display: flex;
   gap: 10px;
-  font-size: 11px;
+  font-size: var(--font-size-11);
   min-width: 0;
 }
 
@@ -5722,13 +5700,13 @@ button:disabled {
 }
 
 .buddy-revisions {
-  font-size: 11px;
+  font-size: var(--font-size-11);
   color: var(--muted);
 }
 
 .buddy-detail-note {
   margin: 8px 0 0;
-  font-size: 10px;
+  font-size: var(--font-size-10);
   line-height: 1.7;
 }
 
@@ -5757,24 +5735,19 @@ button:disabled {
   gap: 12px;
   margin-top: 22px;
   border: 1px solid var(--line);
-  border-radius: 16px;
+  border-radius: var(--radius-card);
   background: var(--surface);
   padding: 22px;
 }
 
-.buddy-form label {
-  display: grid;
-  gap: 7px;
-  font-size: 12px;
-  font-weight: 600;
-}
+/* label 网格与字重由 base/BaseField.vue 收口；输入控件外观仍归本视图。 */
 
 .buddy-form input,
 .buddy-form textarea {
   font-weight: 400;
   width: 100%;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   background: var(--surface);
   padding: 10px 12px;
   color: var(--ink);
@@ -5802,6 +5775,7 @@ button:disabled {
   justify-content: center;
   background: radial-gradient(ellipse at 50% 65%, #e5edda 0%, #f2f5eb 52%, #f8faf3 100%);
   border: 1px solid #e2e9d9;
+  /* radius-exempt：样稿规定的 18px 宠物预览画框圆角，非卡片体系，保持视觉零变化。 */
   border-radius: 18px;
   position: relative;
   overflow: hidden;
@@ -5814,7 +5788,7 @@ button:disabled {
   top: 18px;
   left: 19px;
   color: #8a957f;
-  font-size: 10px;
+  font-size: var(--font-size-10);
   letter-spacing: 0.08em;
 }
 
@@ -5834,13 +5808,13 @@ button:disabled {
 }
 
 .pet-preview strong {
-  font-size: 14px;
+  font-size: var(--font-size-14);
   font-weight: 500;
   margin-top: 23px;
 }
 
 .pet-preview small {
-  font-size: 10px;
+  font-size: var(--font-size-10);
   color: #8c987e;
   margin-top: 5px;
 }
@@ -5865,7 +5839,7 @@ button:disabled {
 
 .panel-message {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--font-size-12);
   line-height: 1.7;
   overflow-wrap: anywhere;
 }
@@ -5884,7 +5858,7 @@ button:disabled {
   display: flex;
   flex-wrap: wrap;
   gap: 8px 18px;
-  font-size: 12px;
+  font-size: var(--font-size-12);
   color: var(--muted);
   background: #f2f4ed;
   border: 1px solid var(--line);
@@ -5895,7 +5869,7 @@ button:disabled {
 .panel-block h3,
 .panel-form h3 {
   margin: 0 0 12px;
-  font-size: 14px;
+  font-size: var(--font-size-14);
 }
 
 .preset-list {
@@ -5926,7 +5900,7 @@ button:disabled {
   flex-shrink: 0;
   min-height: 34px;
   padding: 6px 12px;
-  font-size: 11px;
+  font-size: var(--font-size-11);
 }
 
 .preset-text {
@@ -5934,12 +5908,12 @@ button:disabled {
 }
 
 .preset-text strong {
-  font-size: 13px;
+  font-size: var(--font-size-13);
 }
 
 .preset-text p {
   margin: 3px 0 0;
-  font-size: 11px;
+  font-size: var(--font-size-11);
 }
 
 .preset-text .endpoint {
@@ -5950,24 +5924,19 @@ button:disabled {
   display: grid;
   gap: 14px;
   border: 1px solid var(--line);
-  border-radius: 16px;
+  border-radius: var(--radius-card);
   background: var(--surface);
   padding: 20px;
 }
 
-.panel-form label {
-  display: grid;
-  gap: 7px;
-  font-size: 12px;
-  font-weight: 600;
-}
+/* label 网格与字重由 base/BaseField.vue 收口；checkbox 行保持原生 label。 */
 
 .panel-form input,
 .panel-form textarea {
   font-weight: 400;
   width: 100%;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   background: var(--surface);
   padding: 10px 12px;
   color: var(--ink);
@@ -5982,7 +5951,7 @@ button:disabled {
   display: flex;
   align-items: flex-start;
   gap: 9px;
-  font-size: 12px;
+  font-size: var(--font-size-12);
   font-weight: 400;
   line-height: 1.8;
 }
@@ -6007,20 +5976,13 @@ button:disabled {
   align-items: end;
 }
 
-.memory-toolbar label {
-  display: grid;
-  gap: 7px;
-  font-size: 12px;
-  font-weight: 600;
-  flex: 1;
-  min-width: 0;
-}
+/* 检索字段的网格与字重由 BaseField 承担；.grow 提供收缩与最小宽度。 */
 
 .memory-toolbar input {
   font-weight: 400;
   width: 100%;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   background: var(--surface);
   padding: 10px 12px;
   color: var(--ink);
@@ -6042,7 +6004,7 @@ button:disabled {
 
 .memory-count {
   margin: 0;
-  font-size: 11px;
+  font-size: var(--font-size-11);
   color: var(--muted);
 }
 
@@ -6063,13 +6025,13 @@ button:disabled {
 
 .memory-text p {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--font-size-13);
   line-height: 1.9;
   overflow-wrap: anywhere;
 }
 
 .memory-text .muted {
-  font-size: 10px;
+  font-size: var(--font-size-10);
 }
 
 .memory-actions {
@@ -6082,7 +6044,7 @@ button:disabled {
 .memory-actions .btn {
   min-height: 30px;
   padding: 4px 10px;
-  font-size: 11px;
+  font-size: var(--font-size-11);
 }
 
 .memory-actions .danger,
@@ -6108,18 +6070,13 @@ button:disabled {
   padding: 18px 20px;
 }
 
-.memory-editor label {
-  display: grid;
-  gap: 7px;
-  font-size: 12px;
-  font-weight: 600;
-}
+/* label 网格与字重由 base/BaseField.vue 收口。 */
 
 .memory-editor textarea {
   font-weight: 400;
   width: 100%;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   background: var(--surface);
   padding: 10px 12px;
   color: var(--ink);
@@ -6129,7 +6086,7 @@ button:disabled {
 
 .remember-form {
   border: 1px solid #e4e9d8;
-  border-radius: 16px;
+  border-radius: var(--radius-card);
   background: #f2f4ea;
   padding: 21px;
   display: grid;
@@ -6140,24 +6097,19 @@ button:disabled {
 
 .remember-form h3 {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--font-size-14);
 }
 
-.remember-form label {
-  display: grid;
-  gap: 7px;
-  font-size: 12px;
-  font-weight: 600;
-}
+/* label 网格与字重由 base/BaseField.vue 收口。 */
 
 .remember-form textarea {
   font-weight: 400;
   width: 100%;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   background: var(--surface);
   padding: 10px 12px;
-  font-size: 12px;
+  font-size: var(--font-size-12);
   line-height: 1.8;
   color: var(--ink);
   resize: vertical;
@@ -6167,54 +6119,104 @@ button:disabled {
 
 .remember-form .note {
   margin: 0;
-  font-size: 10px;
+  font-size: var(--font-size-10);
 }
 
-.diagnostic-card {
+/* 诊断日志台：有界高度滚动、系统等宽字体；序号/运行/事件/状态逐行排布。 */
+.diagnostic-feed-stack {
+  position: relative;
+}
+
+.diagnostic-feed {
+  max-height: 40vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: var(--radius-control);
   background: var(--surface);
-  overflow: auto;
+  padding: 8px 12px;
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, 'Courier New', monospace;
+  font-size: var(--font-size-12);
+  line-height: 1.9;
 }
 
-.diagnostic-table {
-  width: 100%;
-  border-collapse: collapse;
-  text-align: left;
-  font-size: 12px;
+.diagnostic-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
 }
 
-.diagnostic-table th {
-  color: #8b9682;
-  font-size: 10px;
-  letter-spacing: 0.04em;
-  font-weight: 500;
-  background: #f5f7f0;
-  padding: 13px 17px;
-  border-bottom: 1px solid var(--line);
-  text-align: left;
-}
-
-.diagnostic-table td {
-  padding: 17px;
-  border-bottom: 1px solid #edf0e7;
-  overflow-wrap: anywhere;
-}
-
-.diagnostic-table tbody tr:last-child td {
-  border-bottom: 0;
+.diagnostic-line {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
 }
 
 .diag-seq {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--font-size-11);
   font-variant-numeric: tabular-nums;
-  color: #929c89;
-  font-size: 11px;
+}
+
+.diag-run {
+  flex: none;
+  max-width: 32%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diag-event {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .diag-status {
-  color: var(--muted);
+  flex: none;
+  margin-left: auto;
+  text-align: right;
   overflow-wrap: anywhere;
+}
+
+/* 状态按语义着色；文字始终保留，不单靠颜色传达结果。 */
+.diag-status[data-tone='ok'] {
+  color: var(--moss);
+}
+
+.diag-status[data-tone='warn'] {
+  color: var(--warn);
+}
+
+.diag-status[data-tone='danger'] {
+  color: var(--danger);
+}
+
+.diag-status[data-tone='neutral'] {
+  color: var(--muted);
+}
+
+.diagnostic-jump {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--moss-deep);
+  padding: 5px 13px;
+  font-size: var(--font-size-11);
+  box-shadow: var(--shadow-soft);
+}
+
+.diagnostic-jump:hover {
+  background: var(--moss-soft);
 }
 
 .diagnostics-foot {
@@ -6227,7 +6229,7 @@ button:disabled {
 
 .diagnostics-foot p {
   margin: 0;
-  font-size: 11px;
+  font-size: var(--font-size-11);
   max-width: 520px;
 }
 
@@ -6250,7 +6252,7 @@ button:disabled {
   border-radius: 14px;
   box-shadow: 0 10px 34px rgba(43, 62, 43, 0.16);
   padding: 16px 18px;
-  font-size: 12px;
+  font-size: var(--font-size-12);
 }
 
 .inline-confirm p {
@@ -6267,48 +6269,21 @@ button:disabled {
 .inline-confirm-actions .btn {
   min-height: 32px;
   padding: 5px 12px;
-  font-size: 12px;
+  font-size: var(--font-size-12);
 }
 
-.dialog-backdrop {
-  position: fixed;
-  inset: 0;
-  background: rgba(38, 58, 43, 0.27);
-  backdrop-filter: blur(3px);
-  z-index: 40;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-}
-
-.dialog {
-  background: var(--paper);
-  border: 1px solid #fff;
-  border-radius: 20px;
-  padding: 29px;
-  max-width: 440px;
-  width: 100%;
-  box-shadow: 0 20px 70px rgba(28, 56, 34, 0.17);
-}
+/* 对话框背景、盒子与动作槽基样式在 base/BaseDialog.vue；这里只管调用方内容的排版。 */
 
 .dialog h2 {
   margin: 0;
-  font-size: 17px;
+  font-size: var(--font-size-17);
 }
 
 .dialog p {
   margin: 11px 0 0;
-  font-size: 12px;
+  font-size: var(--font-size-12);
   color: var(--muted);
   line-height: 1.8;
-}
-
-.dialog-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 9px;
-  margin-top: 22px;
 }
 
 .dialog-actions .btn {
@@ -6631,7 +6606,7 @@ button:disabled {
 
   .bubble {
     padding: 11px 13px;
-    font-size: 12px;
+    font-size: var(--font-size-12);
   }
 
   .buddy-hero {
@@ -6643,8 +6618,16 @@ button:disabled {
     height: 78px;
   }
 
-  .diagnostic-table {
-    min-width: 470px;
+  .diagnostic-feed {
+    padding: 6px 8px;
+  }
+
+  .diagnostic-line {
+    gap: 6px;
+  }
+
+  .diag-run {
+    max-width: 36%;
   }
 
   .inline-confirm {

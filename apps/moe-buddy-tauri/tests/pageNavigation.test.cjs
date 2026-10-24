@@ -59,6 +59,8 @@ function component() {
       if (name.startsWith('../core/')) {
         return require(path.join(__dirname, '../.test-build', name.slice('../core/'.length) + '.js'));
       }
+      // 组件化后视图脚本会导入 base 呈现组件；本测试只执行脚本逻辑，不渲染模板。
+      if (name.startsWith('./base/')) return {};
       throw new Error(`Unexpected component dependency: ${name}`);
     },
   };
@@ -516,7 +518,7 @@ test('重读保留伙伴创建/改名表单草稿与打开状态，读取失败�
   }
 });
 
-test('模板契约：记忆编辑器独立于检索结果列表，诊断表恢复四列表头', () => {
+test('模板契约：记忆编辑器独立于检索结果列表，诊断页为瀑布滚动日志台', () => {
   const source = fs.readFileSync(path.join(__dirname, '../src/app/MainView.vue'), 'utf8');
   const start = source.indexOf('<template>');
   const end = source.lastIndexOf('</template>');
@@ -539,13 +541,121 @@ test('模板契约：记忆编辑器独立于检索结果列表，诊断表恢�
   assert.ok(template.includes('@click="saveMemory"'), '编辑器移出列表后保存仍可用');
   assert.ok(template.includes('@click="cancelMemoryEdit"'), '编辑器移出列表后取消仍可用');
 
-  const tableStart = template.indexOf('<table class="diagnostic-table">');
-  const tableEnd = template.indexOf('</table>', tableStart);
-  assert.ok(tableStart >= 0 && tableEnd > tableStart, '诊断页必须使用带表头的表格');
-  const table = template.slice(tableStart, tableEnd);
-  for (const heading of ['序号', '运行', '事件', '状态']) {
-    assert.ok(table.includes(`<th scope="col">${heading}</th>`), `诊断表缺少表头：${heading}`);
+  // 诊断日志台契约：role="log" 有界滚动容器 + 逐行渲染 + “回到最新”入口，
+  // 等价替代旧四列表格（序号/运行/事件/状态逐字段保留在行内）。
+  assert.ok(!template.includes('diagnostic-table'), '旧四列表格不得残留');
+  const feedStart = template.indexOf('<div v-else class="diagnostic-feed-stack">');
+  assert.ok(feedStart >= 0, '诊断页必须提供日志台容器');
+  const feedEnd = template.indexOf('<div class="divider">', feedStart);
+  assert.ok(feedEnd > feedStart, '日志台容器必须闭合于诊断页脚注之前');
+  const feed = template.slice(feedStart, feedEnd);
+  assert.ok(feed.includes('role="log"'), '日志台必须以 role="log" 暴露日志语义');
+  assert.ok(feed.includes('ref="diagnosticsFeedEl"'), '日志台必须可编程滚动定位');
+  assert.ok(feed.includes('@scroll="onDiagnosticsFeedScroll"'), '滚动事件必须驱动吸附判定');
+  assert.ok(
+    feed.includes('<ol class="diagnostic-list">'),
+    '逐行日志必须是有序列表（最新在底部）',
+  );
+  assert.ok(
+    feed.includes('<li v-for="item in diagnostics" :key="item.sequence"'),
+    '日志行必须逐条渲染快照 diagnostics',
+  );
+  for (const field of ['#{{ item.sequence }}', '{{ item.run }}', '{{ item.event }}', '{{ item.status }}']) {
+    assert.ok(feed.includes(field), `日志行缺少字段：${field}`);
   }
+  assert.ok(feed.includes(':data-tone='), '状态必须带语义着色标记且保留文字');
+  assert.ok(
+    feed.includes(`v-if="diagnosticsFeedFollow === 'paused'"`),
+    '“回到最新”入口只在上翻暂停时出现',
+  );
+  assert.ok(feed.includes('@click="jumpToLatestDiagnostics"'), '回底入口必须触发恢复吸附滚动');
+  assert.ok(feed.includes('回到最新'), '回底入口必须带可读文案');
+
+  // 有界滚动与等宽排版契约：容器不参与整页滚动，逐行用系统等宽字体。
+  assert.match(
+    source,
+    /\.diagnostic-feed\s*\{[^}]*max-height:\s*40vh/,
+    '日志台必须有界高度（约 40vh）',
+  );
+  assert.match(
+    source,
+    /\.diagnostic-feed\s*\{[^}]*overflow-y:\s*auto/,
+    '日志台必须在容器内滚动',
+  );
+  assert.match(
+    source,
+    /\.diagnostic-feed\s*\{[^}]*font-family:\s*ui-monospace/,
+    '日志行必须使用系统等宽字体栈',
+  );
+  assert.match(
+    source,
+    /\.diag-seq\s*\{[^}]*font-variant-numeric:\s*tabular-nums/,
+    '序号必须用等宽数字对齐',
+  );
+});
+
+test('模板契约：说明性小字归位 .panel-note，剩余 p.muted 均在受控清单内', () => {
+  const view = fs.readFileSync(path.join(__dirname, '../src/app/MainView.vue'), 'utf8');
+  const start = view.indexOf('<template>');
+  const end = view.lastIndexOf('</template>');
+  const template = view.slice(start, end);
+
+  // .panel-note 样式契约：11px 说明字、1.8 行高、去浏览器默认 p 边距。
+  assert.match(view, /\.panel-note\s*\{[^}]*margin:\s*0/, '.panel-note 必须去掉默认外边距');
+  assert.match(
+    view,
+    /\.panel-note\s*\{[^}]*font-size:\s*var\(--font-size-11\)/,
+    '.panel-note 必须是 11px 说明字',
+  );
+  assert.match(view, /\.panel-note\s*\{[^}]*line-height:\s*1\.8/, '.panel-note 必须带 1.8 行高');
+
+  // 原先裸 14px 的说明行必须改为 .panel-note。
+  assert.ok(
+    template.includes('<p class="panel-note">API Key 只用于本次桌面宿主进程'),
+    'API Key 凭据说明应为说明字样式',
+  );
+  assert.ok(
+    template.includes('<p class="panel-note">配置 API Key 不等于允许外传'),
+    '外传许可说明应为说明字样式',
+  );
+  assert.ok(
+    /<p class="panel-note">\s*新实例 ID、私有域与归属由受信注册服务裁决/.test(template),
+    '建伙伴表单说明应为说明字样式',
+  );
+  assert.ok(
+    template.includes('<p class="panel-note">改名只推进伙伴档案版本'),
+    '改名表单说明应为说明字样式',
+  );
+  assert.ok(
+    template.includes('<p class="panel-note">只展示宿主授权的有界诊断'),
+    '诊断页引言说明应为说明字样式',
+  );
+
+  // 审计收口：模板中剩余的每个 p.muted 都必须命中受控清单，
+  // 出现新的裸 p.muted 会让本断言失败，强制先归入说明样式或补充理由。
+  const remaining = [...template.matchAll(/<p[^>]*class="[^"]*\bmuted\b[^"]*"[^>]*>[^<]*/g)].map(
+    (match) => match[0].replace(/\s+/g, ' ').replace(/> /g, '>').trim(),
+  );
+  const controlled = [
+    // 加载态状态行：center-state 居中状态正文，不是表单说明字。
+    '<p class="muted">初始化聊天状态与事件监听。',
+    // 失败态错误正文：完整错误信息需要正文可读性。
+    '<p class="muted">{{ fatalMessage }}',
+    // 伙伴卡编号注释：.buddy-detail-note 已收口（10px、margin 8px 0 0）。
+    '<p class="muted buddy-detail-note">实例身份由受信服务签发，仅供确认当前资料；界面操作不依赖这些编号。',
+    // 撤权后替代面板的状态占位行。
+    '<p v-else class="muted">授权已撤回，素材面板不可用。',
+    // 面板未开的页面占位：.panel-closed-hint 已有 margin 0，属状态占位。
+    '<p v-else class="muted panel-closed-hint">记忆面板尚未打开；从侧栏重新进入「记忆」即可恢复。',
+    '<p v-else class="muted panel-closed-hint">模型设置面板尚未打开；从侧栏重新进入「模型设置」即可恢复。',
+    '<p v-else class="muted panel-closed-hint">运行诊断面板尚未打开；从侧栏重新进入「运行诊断」即可恢复。',
+    // 预设列表元数据行：容器 .preset-text p 已收口（11px、margin 3px 0 0）。
+    '<p class="muted">{{ preset.provider }} · {{ preset.model }}',
+    '<p class="muted endpoint">{{ preset.endpoint }}',
+    // 诊断页脚注：容器 .diagnostics-foot p 已收口（11px、margin 0）。
+    '<p class="muted">可使用侧栏「退出应用」结束本次使用，或「撤回授权」清空当前展示与草稿；撤权后不能在此重新授权。',
+  ];
+  assert.deepEqual([...remaining].sort(), [...controlled].sort());
 });
 
 test('视觉对齐契约：宽屏断点与会话栏参数、表单焦点环', () => {

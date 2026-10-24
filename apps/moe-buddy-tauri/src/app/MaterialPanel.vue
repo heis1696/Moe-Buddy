@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import BaseButton from './base/BaseButton.vue';
 import { releaseListeners, type Unlisten } from '../core/listeners';
 import {
   MATERIAL_LIMITS,
@@ -446,13 +447,13 @@ onBeforeUnmount(() => {
           <option v-for="action in actions" :key="action.id" :value="action.id">{{ action.label }}</option>
         </select>
       </label>
-      <button type="button" :disabled="!canPlay" @click="playSelected">播放</button>
-      <button type="button" :disabled="!canPause" @click="pausePlayback">暂停</button>
-      <button type="button" :disabled="!canResume" @click="resumePlayback">继续</button>
-      <button type="button" :disabled="!canStop" @click="stopPlayback">停止</button>
-      <button type="button" :disabled="!canUnload" @click="unloadMaterial">卸载</button>
-      <button type="button" :disabled="!canBuiltin" @click="restoreBuiltin">恢复测试猫</button>
-      <button type="button" class="material-refresh" @click="refreshState">刷新状态（只读）</button>
+      <BaseButton :disabled="!canPlay" @click="playSelected">播放</BaseButton>
+      <BaseButton :disabled="!canPause" @click="pausePlayback">暂停</BaseButton>
+      <BaseButton :disabled="!canResume" @click="resumePlayback">继续</BaseButton>
+      <BaseButton :disabled="!canStop" @click="stopPlayback">停止</BaseButton>
+      <BaseButton :disabled="!canUnload" @click="unloadMaterial">卸载</BaseButton>
+      <BaseButton :disabled="!canBuiltin" @click="restoreBuiltin">恢复测试猫</BaseButton>
+      <BaseButton class="material-refresh" @click="refreshState">刷新状态（只读）</BaseButton>
     </div>
   </section>
 </template>
@@ -484,13 +485,13 @@ onBeforeUnmount(() => {
 .material-drop-title {
   margin: 0 0 5px;
   font-weight: 600;
-  font-size: 12px;
+  font-size: var(--font-size-12);
   color: var(--ink);
 }
 
 .material-drop-hint {
   margin: 0;
-  font-size: 10px;
+  font-size: var(--font-size-10);
   line-height: 1.7;
   color: var(--muted);
   overflow-wrap: anywhere;
@@ -499,7 +500,7 @@ onBeforeUnmount(() => {
 .material-readout {
   display: grid;
   gap: 3px;
-  font-size: 12px;
+  font-size: var(--font-size-12);
 }
 
 .material-pack {
@@ -526,32 +527,22 @@ onBeforeUnmount(() => {
   align-items: end;
 }
 
-.material-controls button {
-  display: inline-flex;
-  align-items: center;
+/* 按钮基样式（描边、圆角、配色）统一走 BaseButton；这里保持面板的紧凑尺寸。 */
+.material-controls .btn {
   gap: 6px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--surface);
   padding: 6px 11px;
-  font-size: 11px;
-  font-weight: 600;
   min-height: 34px;
+  font-size: var(--font-size-11);
 }
 
-.material-controls button:hover {
-  background: #f0f4ed;
-  border-color: #cdd9c8;
-}
-
-.material-refresh {
+.material-controls .material-refresh {
   color: var(--muted);
 }
 
 .material-action {
   display: grid;
   gap: 5px;
-  font-size: 12px;
+  font-size: var(--font-size-12);
   font-weight: 600;
   color: var(--ink);
 }
@@ -560,7 +551,7 @@ onBeforeUnmount(() => {
   min-width: 8rem;
   font-weight: 400;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   background: var(--surface);
   padding: 8px 10px;
   color: var(--ink);

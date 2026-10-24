@@ -43,6 +43,8 @@ function component() {
       if (name.startsWith('../core/')) {
         return require(path.join(__dirname, '../.test-build', name.slice('../core/'.length) + '.js'));
       }
+      // 组件化后视图脚本会导入 base 呈现组件；本测试只执行脚本逻辑，不渲染模板。
+      if (name.startsWith('./base/')) return {};
       throw new Error(`Unexpected component dependency: ${name}`);
     },
   };

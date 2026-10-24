@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import BaseCard from './base/BaseCard.vue';
+
 defineProps<{
   title: string;
   message: string;
@@ -8,12 +10,12 @@ defineProps<{
 
 <template>
   <main class="notice">
-    <div class="notice-card">
+    <BaseCard class="notice-card">
       <span class="mark" aria-hidden="true">苔</span>
       <h1>{{ title }}</h1>
       <p>{{ message }}</p>
       <p v-if="hint" class="hint">{{ hint }}</p>
-    </div>
+    </BaseCard>
   </main>
 </template>
 
@@ -26,14 +28,13 @@ defineProps<{
   background: var(--paper);
 }
 
-.notice-card {
+/* 归位 16px 卡片体系：边框与圆角由 BaseCard 收口；背景与留白保留本页的提示卡氛围。 */
+.card.notice-card {
   width: min(100%, 440px);
   padding: 32px 28px;
   text-align: center;
   background: var(--paper-raised);
-  border: 1px solid var(--line);
-  border-radius: 18px;
-  box-shadow: 0 12px 40px rgba(38, 47, 43, 0.06);
+  box-shadow: var(--shadow-soft);
 }
 
 .mark {
@@ -59,13 +60,13 @@ h1 {
 p {
   margin: 0;
   color: var(--ink);
-  font-size: 14px;
+  font-size: var(--font-size-14);
   line-height: 1.8;
 }
 
 .hint {
   margin-top: 8px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--font-size-12);
 }
 </style>

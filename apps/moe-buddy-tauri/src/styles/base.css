@@ -23,6 +23,20 @@
   --danger-soft: #f7ebe6;
   --warn: #8a6a33;
   --warn-soft: #f3eddc;
+  /* 圆角刻度：卡片 16 / 控件 10 / 小件 6。异形气泡、50% 圆与 999 胶囊不走这套。 */
+  --radius-card: 16px;
+  --radius-control: 10px;
+  --radius-small: 6px;
+  /* 两级阴影，参数对照 design/ui-redesign.html 的气泡与输入区阴影。 */
+  --shadow-soft: 0 2px 4px rgba(46, 79, 40, 0.06);
+  --shadow-raised: 0 4px 16px rgba(62, 80, 37, 0.02);
+  /* 核心字号刻度；媒体查询里的响应式标题字号不在此列。 */
+  --font-size-10: 10px;
+  --font-size-11: 11px;
+  --font-size-12: 12px;
+  --font-size-13: 13px;
+  --font-size-14: 14px;
+  --font-size-17: 17px;
 }
 
 * {
