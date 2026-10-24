@@ -480,6 +480,88 @@ test('注册表 Unknown 拒绝打开诊断后仍可全局确认撤权', async ()
   } finally { instance.unmount(); }
 });
 
+test('重读保留伙伴创建/改名表单草稿与打开状态，读取失败也不丢稿', async () => {
+  const instance = await booted();
+  try {
+    instance.api.buddyCreateOpen.value = true;
+    instance.api.buddyForm.label = '重读保留的新伙伴名';
+    instance.api.buddyForm.persona = '重读保留的人设草稿';
+    instance.api.buddyRenameOpen.value = true;
+    instance.api.buddyRenameLabel.value = '重读保留的改名草稿';
+
+    // 成功重读：草稿与打开状态全部保留，只有显式放弃或精确回执才清。
+    instance.refreshWith(success(3));
+    await instance.api.initialize();
+    await instance.flush();
+    assert.equal(instance.api.buddyCreateOpen.value, true);
+    assert.equal(instance.api.buddyForm.label, '重读保留的新伙伴名');
+    assert.equal(instance.api.buddyForm.persona, '重读保留的人设草稿');
+    assert.equal(instance.api.buddyRenameOpen.value, true);
+    assert.equal(instance.api.buddyRenameLabel.value, '重读保留的改名草稿');
+
+    // 失败重读同样不丢稿。
+    instance.refreshWith({
+      snapshot: null,
+      error: { code: 'load_failed', message: 'synthetic refresh failure', disposition: 'not_executed' },
+    });
+    await instance.api.initialize();
+    await instance.flush();
+    assert.equal(instance.api.buddyCreateOpen.value, true);
+    assert.equal(instance.api.buddyForm.label, '重读保留的新伙伴名');
+    assert.equal(instance.api.buddyForm.persona, '重读保留的人设草稿');
+    assert.equal(instance.api.buddyRenameOpen.value, true);
+    assert.equal(instance.api.buddyRenameLabel.value, '重读保留的改名草稿');
+  } finally {
+    instance.unmount();
+  }
+});
+
+test('模板契约：记忆编辑器独立于检索结果列表，诊断表恢复四列表头', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../src/app/MainView.vue'), 'utf8');
+  const start = source.indexOf('<template>');
+  const end = source.lastIndexOf('</template>');
+  assert.ok(start >= 0 && end > start, 'MainView must keep a top-level template block');
+  const template = source.slice(start, end);
+
+  const listStart = template.indexOf('<ul v-else class="memory-list">');
+  const listEnd = template.indexOf('</ul>', listStart);
+  const editorStart = template.indexOf('data-testid="memory-editor"');
+  assert.ok(listStart >= 0 && listEnd > listStart, '记忆检索结果列表必须存在');
+  assert.ok(editorStart > listEnd, '编辑器必须渲染在检索结果列表之外');
+  assert.ok(
+    !template.slice(listStart, listEnd).includes('memory-editor'),
+    '列表条目内不得再嵌编辑器',
+  );
+  assert.ok(
+    template.includes('data-testid="memory-editor-missing"'),
+    '编辑目标不在当前结果时必须显示提示态',
+  );
+  assert.ok(template.includes('@click="saveMemory"'), '编辑器移出列表后保存仍可用');
+  assert.ok(template.includes('@click="cancelMemoryEdit"'), '编辑器移出列表后取消仍可用');
+
+  const tableStart = template.indexOf('<table class="diagnostic-table">');
+  const tableEnd = template.indexOf('</table>', tableStart);
+  assert.ok(tableStart >= 0 && tableEnd > tableStart, '诊断页必须使用带表头的表格');
+  const table = template.slice(tableStart, tableEnd);
+  for (const heading of ['序号', '运行', '事件', '状态']) {
+    assert.ok(table.includes(`<th scope="col">${heading}</th>`), `诊断表缺少表头：${heading}`);
+  }
+});
+
+test('视觉对齐契约：宽屏断点与会话栏参数、表单焦点环', () => {
+  const view = fs.readFileSync(path.join(__dirname, '../src/app/MainView.vue'), 'utf8');
+  assert.ok(view.includes('@media (min-width: 1400px)'), '必须提供 ≥1400px 宽屏断点');
+  assert.ok(
+    view.includes('grid-template-columns: 225px minmax(0, 1fr)'),
+    '宽屏下聊天会话栏应为 225px',
+  );
+  assert.ok(view.includes('padding-right: 50px'), '宽屏下内容边距按样稿加宽');
+
+  const base = fs.readFileSync(path.join(__dirname, '../src/styles/base.css'), 'utf8');
+  assert.match(base, /input:focus-visible/, '焦点环必须覆盖 input');
+  assert.match(base, /select:focus-visible/, '焦点环必须覆盖 select');
+});
+
 test('模板契约：六个页面、当前页状态与独立于面板的全局撤权入口', () => {
   const source = fs.readFileSync(path.join(__dirname, '../src/app/MainView.vue'), 'utf8');
   const start = source.indexOf('<template>');

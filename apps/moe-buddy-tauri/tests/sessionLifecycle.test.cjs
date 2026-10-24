@@ -41,7 +41,7 @@ function component() {
       applyResponse, handleDraftSettled, startNewSession, switchToSession,
       requestArchiveSession, confirmArchiveSession, send, onDraftInput,
       snapshot, snapshots, draft, commandLock, commandUnconfirmed,
-      sendIsolationAllowed, canSend, canCompose, sendBlockade,
+      sendIsolationAllowed, canSend, canCompose, canMutate, sendBlockade,
       activeSessionArchived, sessionCatalog, sessions, sessionDrafts,
       buddyDrafts, buddyTarget, buddyScopeGeneration,
       archiveArmed, newSessionBlockReason, switchSessionBlockReason,
@@ -587,6 +587,35 @@ test('归档当前会话：只读禁发、保留选择与草稿，不自动新�
   }
 });
 
+test('归档当前会话只锁聊天输入：模型配置与记忆等管理操作不被连坐', async () => {
+  const instance = component();
+  try {
+    await load(instance, snapshot(5, {
+      sessions: [session('s-a', { archived: true }), session('s-b')],
+    }));
+    assert.equal(instance.api.activeSessionArchived.value, true);
+    assert.equal(instance.api.canCompose.value, false, '聊天输入编辑仍受归档限制');
+    assert.equal(instance.api.canSend.value, false);
+    assert.equal(
+      instance.api.canMutate.value,
+      true,
+      '归档不得禁用模型配置、记忆写入与伙伴表单等管理操作',
+    );
+
+    // 撤权仍然阻止全部管理操作。
+    instance.api.applyResponse(envelope(snapshot(6, {
+      revoked: true,
+      activeSessionId: null,
+      sessionsRevision: 4,
+      sessions: [],
+    })), 'revoke');
+    await tick();
+    assert.equal(instance.api.canMutate.value, false, '撤权后管理操作必须保持禁止');
+  } finally {
+    instance.unmount();
+  }
+});
+
 test('记忆/设置等全局 Unknown 不能被新建会话或普通刷新解除', async () => {
   const instance = component();
   try {
@@ -797,6 +826,54 @@ test('撤权后迟到的非撤权回包不能复活会话或草稿', async () =>
     assert.equal(instance.api.activeSessionId.value, null);
     assert.deepEqual(instance.api.sessions.value, []);
     assert.equal(instance.api.draft.value, '');
+  } finally {
+    instance.unmount();
+  }
+});
+
+test('撤权锁存重读不清除：重读后的非撤权回包被拒，revoked 快照仍可接受', async () => {
+  const instance = component();
+  try {
+    await load(instance, snapshot(5));
+    instance.api.applyResponse(envelope(snapshot(7, {
+      revoked: true,
+      activeSessionId: null,
+      sessionsRevision: 4,
+      sessions: [],
+      chat: { draft: '不应显示', messages: [], status: 'ready' },
+    })), 'revoke');
+    await tick();
+    assert.equal(instance.api.snapshot.value.revoked, true);
+
+    // 重读（snapshots.reset 清空缓存）后，迟到的非撤权回包不得复活任何内容：
+    // 撤权栅栏来自独立锁存，不依赖快照缓存中的 revoked 位。
+    instance.setNextSnapshot(snapshot(99, {
+      activeSessionId: 's-a',
+      sessionsRevision: 9,
+      chat: {
+        draft: '重读迟到草稿',
+        messages: [{ role: 'assistant', text: '重读迟到回复' }],
+      },
+    }));
+    await instance.api.initialize();
+    await tick();
+    assert.equal(instance.api.snapshots.current, null, '非撤权回包不得进入排序快照缓存');
+    assert.equal(instance.api.snapshot.value, null, '非撤权回包不得重建展示状态');
+    assert.deepEqual(instance.api.sessions.value, []);
+
+    // 撤权后的重读仍接受 revoked 快照：终态展示可以安全重建。
+    instance.setNextSnapshot(snapshot(8, {
+      revoked: true,
+      activeSessionId: null,
+      sessionsRevision: 5,
+      sessions: [],
+      chat: { draft: '', messages: [], status: 'ready' },
+    }));
+    await instance.api.initialize();
+    await tick();
+    assert.equal(instance.api.snapshot.value?.revoked, true, 'revoked 快照是撤权后唯一可接受的快照');
+    assert.equal(instance.api.draft.value, '');
+    assert.deepEqual(instance.api.sessions.value, []);
   } finally {
     instance.unmount();
   }

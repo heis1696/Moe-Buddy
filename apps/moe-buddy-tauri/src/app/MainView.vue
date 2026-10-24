@@ -209,6 +209,12 @@ const PAGE_ICONS: Readonly<Record<PageId, string>> = {
 };
 
 const snapshots = new RevisionOrderedSnapshots();
+/**
+ * 撤权终态锁存：按伙伴作用域记录已确认的撤权事实，独立于快照排序缓存。
+ * 重读（snapshots.reset）清空缓存后这道栅栏仍然生效；只有整页重载重建
+ * 组件状态才会重置。键为撤权发生时的伙伴作用域，空串表示尚无伙伴。
+ */
+const revokedScopeLatch = new Set<string>();
 const snapshot = ref<PrototypeSnapshot | null>(null);
 const connectionState = ref<'loading' | 'ready' | 'failed'>('loading');
 const fatalMessage = ref('');
@@ -372,7 +378,20 @@ const canSend = computed(
     sendAllowed.value &&
     draft.value.trim().length > 0,
 );
-const canMutate = computed(() => canCompose.value && !commandUnconfirmed.value && !panelBusy.value);
+/**
+ * 管理操作（模型配置、预设、记忆写入/编辑、伙伴表单）与聊天输入解耦：
+ * 归档只限制当前会话的发送与输入编辑（canCompose），不连坐管理操作。
+ * 撤权、未确认副作用、忙碌与确认链仍然全部阻止管理操作。
+ */
+const canMutate = computed(
+  () =>
+    connectionState.value === 'ready' &&
+    snapshot.value !== null &&
+    !revoked.value &&
+    !interactionLocked.value &&
+    !commandUnconfirmed.value &&
+    !panelBusy.value,
+);
 const panelActionsAllowed = computed(
   () =>
     connectionState.value === 'ready' &&
@@ -656,6 +675,12 @@ const pendingLeaveDescription = computed(() => {
   return `切换到「${pendingLeaveLabel.value ?? panelLabel(pendingPanelLeave.value)}」会丢弃未保存的修改。`;
 });
 const memoryEditStale = computed(() => memoryEditSuperseded(memoryEdit.value, memories.value));
+/** 编辑目标不在当前检索结果中：编辑器独立于列表存在，仍可保存或取消。 */
+const memoryEditMissingTarget = computed(
+  () =>
+    memoryEdit.value !== null &&
+    !memories.value.some((memory) => memory.id === memoryEdit.value?.id),
+);
 
 let disposed = false;
 let initializing = false;
@@ -716,6 +741,16 @@ let buddyCommitIntent: BuddyCommitIntent | null = null;
 function setError(text: string, revision: number | null): void {
   lastError.value = text;
   lastErrorRevision = revision;
+}
+
+/** 记录撤权事实；重复的撤权回包幂等，正常路径不提供解除入口。 */
+function latchRevocation(buddyId: string): void {
+  revokedScopeLatch.add(buddyId);
+}
+
+/** 只要存在任一已锁定的撤权作用域，就只接受 revoked 快照。 */
+function revocationLatched(): boolean {
+  return revokedScopeLatch.size > 0;
 }
 
 /**
@@ -1012,7 +1047,9 @@ function adoptBuddyScope(previousSnapshot: PrototypeSnapshot | null): void {
   resetPanelMemoryState();
   discardPanelDrafts();
   syncModelForm(true);
-  if (!preserveCommittedForm) {
+  if (!preserveCommittedForm && previousId !== '') {
+    // 只有真正的伙伴作用域切换才清表单；从未知的空作用域（首次挂载或重读）
+    // 采纳首个注册表时保留创建/改名草稿与打开状态，不因重读丢稿。
     buddyCreateOpen.value = false;
     buddyRenameOpen.value = false;
     buddyForm.label = '';
@@ -1191,6 +1228,8 @@ function discardPanelDrafts(): void {
 }
 
 function resetSensitiveForRevoke(): void {
+  // 撤权事实先于清理锁存到独立标记：后续重读会清空快照缓存，但不能清除这道栅栏。
+  latchRevocation(buddyTarget.expectedBuddyId);
   activePanel.value = null;
   activePage.value = 'chat';
   pendingPanelLeave.value = null;
@@ -1260,6 +1299,7 @@ function resetPanelMemoryState(): void {
   memoryNotice.value = null;
   memoryError.value = null;
   deleteArm.value = null;
+  pendingMemoryEditSwitch.value = null;
 }
 
 /**
@@ -1322,9 +1362,9 @@ function applyResponse(
 ): SnapshotUpdate {
   if (disposed) return { kind: 'none' };
   // 撤权是单调的：已撤权的展示不能被迟到、未撤权的业务回包复活。
-  // 在写入排序存储前拒绝，避免旧非撤权快照占据更高展示修订。
-  const previouslyRevoked = snapshots.current?.revoked === true;
-  if (previouslyRevoked && response.snapshot !== null && response.snapshot.revoked !== true) {
+  // 锁存独立于快照缓存：重读清空 snapshots 后栅栏仍然生效；在写入排序
+  // 存储前拒绝，避免旧非撤权快照占据更高展示修订。
+  if (revocationLatched() && response.snapshot !== null && response.snapshot.revoked !== true) {
     return { kind: 'none' };
   }
   // 伙伴作用域切换前的快照用于把旧伙伴草稿留在它自己的槽位。
@@ -2368,8 +2408,10 @@ async function rememberMemory(): Promise<void> {
   }
 }
 
-function beginEditMemory(memory: MemoryView): void {
-  if (!canMutate.value) return;
+/** 待确认的编辑目标切换：当前草稿 dirty 时先弹确认，确认放弃才真正切换。 */
+const pendingMemoryEditSwitch = ref<MemoryView | null>(null);
+
+function adoptMemoryEditTarget(memory: MemoryView): void {
   managementInteractionGeneration += 1;
   memoryEdit.value = beginMemoryEdit(memory);
   memoryDraft.value = memory.text;
@@ -2378,11 +2420,37 @@ function beginEditMemory(memory: MemoryView): void {
   memoryNotice.value = null;
 }
 
+function beginEditMemory(memory: MemoryView): void {
+  if (!canMutate.value) return;
+  const current = memoryEdit.value;
+  if (current !== null) {
+    // 同一条记忆的重复点击不重置草稿；另一条记忆在 dirty 时先经确认。
+    if (current.id === memory.id) return;
+    if (memoryEditDirty(current, memoryDraft.value)) {
+      pendingMemoryEditSwitch.value = memory;
+      return;
+    }
+  }
+  adoptMemoryEditTarget(memory);
+}
+
+function confirmMemoryEditSwitch(): void {
+  const target = pendingMemoryEditSwitch.value;
+  if (target === null) return;
+  pendingMemoryEditSwitch.value = null;
+  adoptMemoryEditTarget(target);
+}
+
+function cancelMemoryEditSwitch(): void {
+  pendingMemoryEditSwitch.value = null;
+}
+
 function cancelMemoryEdit(): void {
   managementInteractionGeneration += 1;
   memoryEdit.value = null;
   memoryDraft.value = '';
   memoryError.value = null;
+  pendingMemoryEditSwitch.value = null;
 }
 
 async function saveMemory(): Promise<void> {
@@ -3282,11 +3350,8 @@ async function initialize(): Promise<void> {
     managementDraftSync.cancel();
     managementDraftSync = createManagementDraftSync();
     managementSyncRevision.value += 1;
-    buddyCreateOpen.value = false;
-    buddyRenameOpen.value = false;
-    buddyForm.label = '';
-    buddyForm.persona = '';
-    buddyRenameLabel.value = '';
+    // 重读不清伙伴创建/改名表单：草稿与打开状态保留，读取失败也不丢稿；
+    // 只有用户显式放弃或精确匹配的提交回执才清。
     buddyNotice.value = null;
     buddyError.value = null;
     closeDialogBuddyId.value = null;
@@ -4071,65 +4136,67 @@ onBeforeUnmount(() => {
                     </div>
                     <ul v-else class="memory-list">
                       <li v-for="memory in memories" :key="memory.id">
-                        <template v-if="memoryEdit && memoryEdit.id === memory.id">
-                          <div class="memory-editor">
-                            <p v-if="memoryEditStale" class="chat-warning">
-                              该记忆版本已变化；保存会被拒绝，当前编辑草稿仍保留。
-                            </p>
-                            <label>
-                              编辑记忆
-                              <textarea
-                                v-model="memoryDraft"
-                                rows="3"
-                                :disabled="!canMutate"
-                                @input="noteManagementInteraction"
-                              />
-                            </label>
-                            <div class="panel-actions">
-                              <button type="button" class="btn quiet" :disabled="panelBusy" @click="cancelMemoryEdit">
-                                取消编辑
-                              </button>
-                              <button type="button" class="btn primary" :disabled="!canMutate" @click="saveMemory">
-                                保存修改
-                              </button>
-                            </div>
-                          </div>
-                        </template>
-                        <template v-else>
-                          <div class="memory-text">
-                            <p>{{ memory.text }}</p>
-                            <span class="muted">版本 {{ memory.revision }}</span>
-                          </div>
-                          <div class="memory-actions">
-                            <button type="button" class="btn quiet" :disabled="!canMutate" @click="beginEditMemory(memory)">
-                              编辑
+                        <div class="memory-text">
+                          <p>{{ memory.text }}</p>
+                          <span class="muted">
+                            版本 {{ memory.revision }}<template v-if="memoryEdit && memoryEdit.id === memory.id"> · 编辑中</template>
+                          </span>
+                        </div>
+                        <div class="memory-actions">
+                          <button type="button" class="btn quiet" :disabled="!canMutate" @click="beginEditMemory(memory)">
+                            编辑
+                          </button>
+                          <template v-if="isMemoryDeleteArmed(deleteArm, memory)">
+                            <button type="button" class="btn quiet" :disabled="panelBusy" @click="cancelDeleteMemory">
+                              取消
                             </button>
-                            <template v-if="isMemoryDeleteArmed(deleteArm, memory)">
-                              <button type="button" class="btn quiet" :disabled="panelBusy" @click="cancelDeleteMemory">
-                                取消
-                              </button>
-                              <button
-                                type="button"
-                                class="btn danger"
-                                :disabled="!canMutate"
-                                @click="confirmDeleteMemory(memory)"
-                              >
-                                确认删除
-                              </button>
-                            </template>
                             <button
-                              v-else
                               type="button"
-                              class="btn quiet danger-link"
+                              class="btn danger"
                               :disabled="!canMutate"
-                              @click="requestDeleteMemory(memory)"
+                              @click="confirmDeleteMemory(memory)"
                             >
-                              删除
+                              确认删除
                             </button>
-                          </div>
-                        </template>
+                          </template>
+                          <button
+                            v-else
+                            type="button"
+                            class="btn quiet danger-link"
+                            :disabled="!canMutate"
+                            @click="requestDeleteMemory(memory)"
+                          >
+                            删除
+                          </button>
+                        </div>
                       </li>
                     </ul>
+                    <!-- 编辑器独立于检索结果列表渲染：目标被过滤掉后编辑不消失，仍可保存或取消。 -->
+                    <div v-if="memoryEdit !== null" class="memory-editor" data-testid="memory-editor">
+                      <p v-if="memoryEditMissingTarget" class="chat-warning" data-testid="memory-editor-missing">
+                        正在编辑的记忆不在当前检索结果中；草稿已保留，仍可保存或取消编辑。
+                      </p>
+                      <p v-else-if="memoryEditStale" class="chat-warning">
+                        该记忆版本已变化；保存会被拒绝，当前编辑草稿仍保留。
+                      </p>
+                      <label>
+                        编辑记忆
+                        <textarea
+                          v-model="memoryDraft"
+                          rows="3"
+                          :disabled="!canMutate"
+                          @input="noteManagementInteraction"
+                        />
+                      </label>
+                      <div class="panel-actions">
+                        <button type="button" class="btn quiet" :disabled="panelBusy" @click="cancelMemoryEdit">
+                          取消编辑
+                        </button>
+                        <button type="button" class="btn primary" :disabled="!canMutate" @click="saveMemory">
+                          保存修改
+                        </button>
+                      </div>
+                    </div>
                   </div>
 
                   <div class="remember-form">
@@ -4359,14 +4426,27 @@ onBeforeUnmount(() => {
                   <p class="empty-title">还没有可展示的诊断事件</p>
                   <p>本次运行暂无获准展示的事件；聊过几句或点「刷新诊断」后再来看看。</p>
                 </div>
-                <ul v-else class="diagnostic-list">
-                  <li v-for="item in diagnostics" :key="item.sequence">
-                    <span class="diag-seq">#{{ item.sequence }}</span>
-                    <span>{{ item.run }}</span>
-                    <span>{{ item.event }}</span>
-                    <span class="diag-status">{{ item.status }}</span>
-                  </li>
-                </ul>
+                <!-- 四列诊断恢复样稿的表头语义：序号 / 运行 / 事件 / 状态。 -->
+                <div v-else class="diagnostic-card">
+                  <table class="diagnostic-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">序号</th>
+                        <th scope="col">运行</th>
+                        <th scope="col">事件</th>
+                        <th scope="col">状态</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr v-for="item in diagnostics" :key="item.sequence">
+                        <td class="diag-seq">#{{ item.sequence }}</td>
+                        <td>{{ item.run }}</td>
+                        <td>{{ item.event }}</td>
+                        <td class="diag-status">{{ item.status }}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
                 <div class="divider"></div>
                 <div class="diagnostics-foot">
                   <p class="muted">
@@ -4460,6 +4540,39 @@ onBeforeUnmount(() => {
             <div class="dialog-actions">
               <button type="button" class="btn quiet" @click="cancelPanelLeave">继续编辑</button>
               <button type="button" class="btn danger" @click="confirmPanelLeave">放弃并离开</button>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="pendingMemoryEditSwitch !== null" class="dialog-backdrop">
+          <div
+            class="dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="memory-switch-title"
+            aria-describedby="memory-switch-body"
+          >
+            <h2 id="memory-switch-title">放弃未保存的编辑？</h2>
+            <p id="memory-switch-body">
+              当前记忆编辑尚未保存。选择“继续编辑”会保留当前草稿与编辑目标；确认放弃后才会切换到另一条记忆。
+            </p>
+            <div class="dialog-actions">
+              <button
+                type="button"
+                class="btn quiet"
+                data-testid="memory-switch-cancel"
+                @click="cancelMemoryEditSwitch"
+              >
+                继续编辑
+              </button>
+              <button
+                type="button"
+                class="btn danger"
+                data-testid="memory-switch-confirm"
+                @click="confirmMemoryEditSwitch"
+              >
+                放弃并切换
+              </button>
             </div>
           </div>
         </div>
@@ -5985,9 +6098,14 @@ button:disabled {
   border-color: #e3c3b8;
 }
 
+/* 编辑器独立于检索结果列表渲染，外观与列表条目卡片保持一致。 */
 .memory-editor {
   display: grid;
   gap: 10px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  padding: 18px 20px;
 }
 
 .memory-editor label {
@@ -6052,27 +6170,38 @@ button:disabled {
   font-size: 10px;
 }
 
-.diagnostic-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
+.diagnostic-card {
   border: 1px solid var(--line);
   border-radius: 14px;
   background: var(--surface);
-  overflow: hidden;
+  overflow: auto;
 }
 
-.diagnostic-list li {
-  display: grid;
-  grid-template-columns: 72px minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 0.8fr);
-  gap: 10px;
-  align-items: center;
-  padding: 14px 17px;
-  border-bottom: 1px solid #edf0e7;
+.diagnostic-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
   font-size: 12px;
 }
 
-.diagnostic-list li:last-child {
+.diagnostic-table th {
+  color: #8b9682;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  font-weight: 500;
+  background: #f5f7f0;
+  padding: 13px 17px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+
+.diagnostic-table td {
+  padding: 17px;
+  border-bottom: 1px solid #edf0e7;
+  overflow-wrap: anywhere;
+}
+
+.diagnostic-table tbody tr:last-child td {
   border-bottom: 0;
 }
 
@@ -6080,6 +6209,7 @@ button:disabled {
   font-variant-numeric: tabular-nums;
   color: #929c89;
   font-size: 11px;
+  white-space: nowrap;
 }
 
 .diag-status {
@@ -6183,6 +6313,33 @@ button:disabled {
 
 .dialog-actions .btn {
   min-height: 36px;
+}
+
+/* ---------- 宽窗 ---------- */
+
+/* ≥1400px：右侧内容边距加宽、聊天会话栏 225px；消息与输入区按样稿收窄居中。 */
+@media (min-width: 1400px) {
+  .page-content {
+    padding-right: 50px;
+  }
+
+  .page-heading {
+    padding-right: 50px;
+  }
+
+  .chat-body {
+    grid-template-columns: 225px minmax(0, 1fr);
+  }
+
+  .messages {
+    padding-left: max(40px, calc((100% - 680px) / 2));
+    padding-right: max(40px, calc((100% - 680px) / 2));
+  }
+
+  .composer-wrap {
+    padding-left: max(35px, calc((100% - 700px) / 2));
+    padding-right: max(35px, calc((100% - 700px) / 2));
+  }
 }
 
 /* ---------- 窄窗 ---------- */
@@ -6486,12 +6643,8 @@ button:disabled {
     height: 78px;
   }
 
-  .diagnostic-list li {
-    grid-template-columns: 56px minmax(0, 1fr);
-  }
-
-  .diag-status {
-    grid-column: 2;
+  .diagnostic-table {
+    min-width: 470px;
   }
 
   .inline-confirm {

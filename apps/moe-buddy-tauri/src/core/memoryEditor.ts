@@ -1,5 +1,4 @@
 import type { MemoryView, PrototypeError } from './types';
-import { describeHostFailure } from './failure';
 
 /** 正在编辑的记忆版本；保存时显式带回，不在前端自行推进业务版本。 */
 export interface MemoryEditState {
@@ -60,21 +59,45 @@ export function isMemoryRevisionConflict(error: PrototypeError): boolean {
 }
 
 /**
- * 保存或删除失败时保留用户草稿，并区分版本冲突与普通失败。
+ * 结果表述只跟随宿主的处置证据，不按错误码推断：
+ * - `not_executed`：明确未执行；
+ * - `unknown`：结果未知，先刷新确认，不要重复提交；
+ * - `settled`：宿主已按已处理结算，但本次修改没有保存成功。
+ */
+function memoryUpdateOutcomeText(error: PrototypeError): string {
+  if (error.disposition === 'not_executed') return '本次修改未执行';
+  if (error.disposition === 'unknown') {
+    return '本次修改结果未知，请刷新列表确认后再操作，不要重复提交';
+  }
+  return '本次修改未保存成功';
+}
+
+/** 删除没有“保存成功”语义：settled 表述为未生效。 */
+function memoryDeleteOutcomeText(error: PrototypeError): string {
+  if (error.disposition === 'not_executed') return '本次删除未执行';
+  if (error.disposition === 'unknown') {
+    return '本次删除结果未知，请刷新列表确认后再操作，不要重复提交';
+  }
+  return '本次删除未生效';
+}
+
+/**
+ * 保存或删除失败时保留用户草稿；结果按处置如实表述。
+ * 版本冲突只作为附加说明（提示刷新确认最新版本），不改变结果本身；
  * 不提供“重试”按钮；刷新列表是重新读取状态，不是自动重发修改。
  */
 export function memorySaveFailureText(error: PrototypeError): string {
-  if (isMemoryRevisionConflict(error)) {
-    return '这条记忆的版本已变化或已不可用；本次修改未保存，编辑草稿已保留。请刷新列表确认最新版本后再修改。';
-  }
-  return describeHostFailure('memory_update', error);
+  const conflict = isMemoryRevisionConflict(error)
+    ? '这条记忆的版本已变化或已不可用，请刷新列表确认最新版本。'
+    : '';
+  return `${memoryUpdateOutcomeText(error)}，编辑草稿已保留。${conflict}`;
 }
 
 export function memoryDeleteFailureText(error: PrototypeError): string {
-  if (isMemoryRevisionConflict(error)) {
-    return '这条记忆的版本已变化或已不可用；本次删除未执行。请刷新列表后重新确认。';
-  }
-  return describeHostFailure('memory_delete', error);
+  const conflict = isMemoryRevisionConflict(error)
+    ? '这条记忆的版本已变化或已不可用，请刷新列表后重新确认。'
+    : '';
+  return `${memoryDeleteOutcomeText(error)}。${conflict}`;
 }
 
 /**
