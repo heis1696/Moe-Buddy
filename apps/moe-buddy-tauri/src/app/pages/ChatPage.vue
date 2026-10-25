@@ -1,0 +1,193 @@
+<script setup lang="ts">
+// 聊天页：消息流与固定输入区。只做呈现与事件转发；
+// 草稿同步、发送、会话生命周期与关闭确认编排留在 MainView；
+// 会话列表与伙伴状态归上下文侧栏，关闭聊天归顶栏窗口按钮。
+import { nextTick, ref } from 'vue';
+import type { ChatMessage } from '../../core/types';
+import type { PageId } from './registry';
+import BaseButton from '../base/BaseButton.vue';
+import EmptyState from '../base/EmptyState.vue';
+
+defineProps<{
+  activePage: PageId;
+  revoked: boolean;
+  activeSessionArchived: boolean;
+  messages: ChatMessage[];
+  chatFailure: string | null;
+  sendBlockade: string | null;
+  sendIsolationAllowed: boolean;
+  commandUnconfirmed: boolean;
+  canCompose: boolean;
+  canSend: boolean;
+  externalTransmissionAllowed: boolean;
+  newSessionBlockReason: string | null;
+  sessionCatalogAvailable: boolean;
+}>();
+
+const emit = defineEmits<{
+  navigate: [page: PageId];
+  send: [];
+  draftInput: [event: Event];
+  composerKeydown: [event: KeyboardEvent];
+  compositionStart: [];
+  compositionEnd: [event: CompositionEvent];
+}>();
+
+/** 聊天草稿经 v-model 桥接回 MainView；IME 组字语义由原生 v-model 指令与输入处理共同保持。 */
+const draft = defineModel<string>('draft', { required: true });
+
+const inputRef = ref<HTMLTextAreaElement | null>(null);
+const messagesEl = ref<HTMLElement | null>(null);
+
+function requestPage(page: PageId): void {
+  emit('navigate', page);
+}
+
+function send(): void {
+  emit('send');
+}
+
+function onDraftInput(event: Event): void {
+  emit('draftInput', event);
+}
+
+function handleKeydown(event: KeyboardEvent): void {
+  emit('composerKeydown', event);
+}
+
+function onCompositionStart(): void {
+  emit('compositionStart');
+}
+
+function onCompositionEnd(event: CompositionEvent): void {
+  emit('compositionEnd', event);
+}
+
+function roleLabel(role: string): string {
+  if (role === 'user') return '你';
+  if (role === 'assistant') return '伙伴';
+  if (role === 'system') return '系统';
+  return role.length > 0 ? role : '消息';
+}
+
+function messageClass(role: string): string {
+  if (role === 'user') return 'from-user';
+  if (role === 'system') return 'from-system';
+  return 'from-assistant';
+}
+
+function scrollToBottom(): void {
+  void nextTick(() => {
+    const element = messagesEl.value;
+    if (element !== null) element.scrollTop = element.scrollHeight;
+  });
+}
+
+function focusComposer(): void {
+  inputRef.value?.focus();
+}
+
+defineExpose({ scrollToBottom, focusComposer });
+</script>
+
+<template>
+  <section
+    class="page page-chat"
+    data-page-view="chat"
+    aria-labelledby="page-chat-title"
+    :hidden="activePage !== 'chat'"
+  >
+    <!-- 页头按 v2 预览移除；保留隐藏标题供切页聚焦与读屏播报。 -->
+    <h1 id="page-chat-title" class="sr-only">对话</h1>
+    <div v-if="revoked" class="page-content">
+      <EmptyState class="revoked-state" title="授权已撤回">
+        <p>聊天记录、草稿、模型配置与记忆列表已从界面清空。</p>
+        <p>此页面不提供重新授权入口。</p>
+      </EmptyState>
+    </div>
+    <template v-else>
+      <div ref="messagesEl" class="messages" aria-live="polite">
+        <EmptyState v-if="messages.length === 0" title="还没有消息">
+          <p>这里只展示桌面宿主返回的内容，前端不会模拟回复。</p>
+          <p>Enter 发送，Shift+Enter 换行。</p>
+        </EmptyState>
+        <article
+          v-for="(message, index) in messages"
+          :key="index"
+          class="message"
+          :class="messageClass(message.role)"
+        >
+          <span
+            v-if="message.role !== 'user'"
+            class="avatar avatar-sm"
+            aria-hidden="true"
+          ><svg><use href="#mb-cat" /></svg></span>
+          <div class="message-body">
+            <p class="message-meta">{{ roleLabel(message.role) }}</p>
+            <div class="bubble"><p class="text">{{ message.text }}</p></div>
+          </div>
+        </article>
+      </div>
+
+      <p v-if="activeSessionArchived" class="archived-banner" role="status">
+        当前会话已归档：只能只读查看，不能发送或继续编辑草稿。本阶段不提供解归档、删除会话或自动创建下一会话。
+      </p>
+      <p v-if="sendBlockade" class="chat-warning" role="status">{{ sendBlockade }}</p>
+      <p v-if="chatFailure" class="chat-failure" role="alert">{{ chatFailure }}</p>
+      <p v-if="sendIsolationAllowed" class="chat-warning" role="status">
+        当前会话的上一次发送结果未知：可显式新建隔离会话；旧会话保持 Unknown、草稿按会话保留，不会自动重发。
+      </p>
+      <p
+        v-if="newSessionBlockReason !== null && sessionCatalogAvailable && commandUnconfirmed"
+        class="chat-warning"
+        role="status"
+      >
+        {{ newSessionBlockReason }}
+      </p>
+
+      <div class="composer-wrap">
+        <form class="composer" @submit.prevent="send">
+          <label class="sr-only" for="chat-input">聊天草稿</label>
+          <textarea
+            id="chat-input"
+            ref="inputRef"
+            v-model="draft"
+            :disabled="!canCompose"
+            rows="2"
+            :placeholder="
+              revoked
+                ? '授权已撤回'
+                : activeSessionArchived
+                  ? '会话已归档，只读查看'
+                  : '想说什么都可以，慢慢来…'
+            "
+            @input="onDraftInput"
+            @keydown="handleKeydown"
+            @compositionstart="onCompositionStart"
+            @compositionend="onCompositionEnd"
+          />
+          <div class="composer-bottom">
+            <small>Enter 发送 · Shift+Enter 换行</small>
+            <BaseButton
+              variant="primary"
+              type="submit"
+              :disabled="!canSend"
+              :title="sendBlockade ?? undefined"
+            >
+              发送
+              <svg class="icon" aria-hidden="true"><use href="#mb-icon-send" /></svg>
+            </BaseButton>
+          </div>
+        </form>
+        <p class="composer-caption">
+          {{ externalTransmissionAllowed
+            ? '已允许向当前端点发送本次会话内容。'
+            : '仅本地 · 连接模型后，需由你允许发送。' }}
+          <button type="button" class="inline-link" @click="requestPage('presets')">
+            前往设置
+          </button>
+        </p>
+      </div>
+    </template>
+  </section>
+</template>

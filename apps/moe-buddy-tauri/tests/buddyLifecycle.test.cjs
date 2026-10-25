@@ -1,34 +1,43 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const ts = require('typescript');
 const vue = require('vue');
+const {
+  createModuleRequire,
+  transpiledMainViewScript,
+} = require('./mainViewHarness.cjs');
 
-// 用真实生产 MainView 脚本和受控 IPC 完成，验证 B 伙伴作用域：创建/切换/改名、
-// 同局部会话 ID 隔离、A→B→A、迟到模型回包、未保存编辑阻断与撤权清场。
-// 不新增生产检查接口，也不替代 native smoke 的真实 WebView2 验收。
+// 用真实生产 MainView 脚本、组合式函数源码和受控 IPC 完成，验证 B 伙伴作用域：
+// 创建/切换/改名、同局部会话 ID 隔离、A→B→A、迟到模型回包、未保存编辑阻断与
+// 撤权清场。不新增生产检查接口，也不替代 native smoke 的真实 WebView2 验收。
 function component(options = {}) {
   const sourcePath = path.join(__dirname, '../src/app/MainView.vue');
-  const source = fs.readFileSync(sourcePath, 'utf8').match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1];
-  const script = ts.transpileModule(source + `
+  const script = transpiledMainViewScript(`
     module.exports.probe = {
-      applyResponse, onDraftInput, snapshot, snapshots, draft,
-      buddyDrafts, buddyDiscardWatermarks, activeBuddy, activeBuddyId, buddies,
-      buddiesRevision, buddyActionBlockReason, createBuddyBlockReason, buddyError,
+      applyResponse, onDraftInput, snapshot, draft,
+      activeBuddy, buddyActionBlockReason, createBuddyBlockReason, buddyError,
       buddyNotice, buddyCreateOpen, buddyRenameOpen, buddyForm, buddyRenameLabel,
       openBuddyCreate, cancelBuddyCreate, submitBuddyCreate,
       openBuddyRename, cancelBuddyRename, submitBuddyRename, switchToBuddy,
       hideChat, requestQuit, interactionLocked,
       activePanel, modelForm, modelSettings, applyModelSettings, lastError,
-      modelApplyNotice, commandLock, syncModelForm, canSend, sendBlockade,
-      modelPanelDirty, managementSync, noteModelInteraction,
+      modelApplyNotice, syncModelForm, canSend, sendBlockade,
+      noteModelInteraction,
       rememberDraft, rememberMemory, memoryNotice,
-      get buddyTarget() { return buddyTarget; },
-      get buddyScopeGeneration() { return buddyScopeGeneration; },
+      get snapshots() { return link.snapshots; },
+      get buddyDrafts() { return link.buddyDrafts; },
+      get buddyDiscardWatermarks() { return link.buddyDiscardWatermarks; },
+      get activeBuddyId() { return link.activeBuddyId; },
+      get buddies() { return link.buddies; },
+      get buddiesRevision() { return link.buddiesRevision; },
+      get commandLock() { return link.commandLock; },
+      get modelPanelDirty() { return link.modelPanelDirty; },
+      get managementSync() { return link.managementSync; },
+      get buddyTarget() { return link.buddyTarget; },
+      get buddyScopeGeneration() { return link.buddyScopeGeneration; },
     };
-  `, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  `);
   const calls = [];
   const managementCalls = [];
   const windowCalls = [];
@@ -41,13 +50,15 @@ function component(options = {}) {
     setTimeout,
     clearTimeout,
     document: { documentElement: { dataset: {} } },
-    require(name) {
-      if (name === 'vue') return {
-        ...vue,
-        onMounted() {},
-        onBeforeUnmount(callback) { beforeUnmount.push(callback); },
-      };
-      if (name === '../platform/tauri') return {
+  };
+  context.require = createModuleRequire({
+    contextGlobals: context,
+    vueModule: {
+      ...vue,
+      onMounted() {},
+      onBeforeUnmount(callback) { beforeUnmount.push(callback); },
+    },
+    tauri: {
         dispatchPrototype: (command, context) =>
           new Promise((resolve, reject) => { calls.push({ command, context, resolve, reject }); }),
         updateManagementDraftState: async (version, dirty, kind, context) => {
@@ -76,16 +87,8 @@ function component(options = {}) {
         listenFrameEvents: async () => () => {},
         listenSnapshotEvents: async () => () => {},
         requestFrame: async () => ({ frameIndex: 0, paused: false, faulted: false }),
-        requestSnapshot: async () => ({ snapshot: null, error: null }),
-      };
-      if (name.startsWith('../core/')) {
-        return require(path.join(__dirname, '../.test-build', name.slice('../core/'.length) + '.js'));
-      }
-      // 组件化后视图脚本会导入 base 呈现组件；本测试只执行脚本逻辑，不渲染模板。
-      if (name.startsWith('./base/')) return {};
-      throw new Error(`Unexpected component dependency: ${name}`);
-    },
-  };
+        requestSnapshot: async () => ({ snapshot: null, error: null }),    },
+  });
   scope.run(() => vm.runInNewContext(script, context, { filename: sourcePath }));
   let unmounted = false;
   return {

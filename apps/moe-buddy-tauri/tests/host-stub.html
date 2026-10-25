@@ -29,6 +29,8 @@
         const failMask = params.get('failMask') === '1';
         const unknownStatus = params.get('unknown') === '1';
         const sendTimeout = params.get('sendTimeout') === '1';
+        // V2-0：快照补齐到当前冻结契约（A/B 三元组、chatDraft、管理稿 kind 等），
+        // 全部为合成内容，仅供浏览器内挂载检查与截图，不代表真实宿主数据。
         const state = {
           revision: 1,
           presentationRevision: 1,
@@ -36,15 +38,42 @@
           revoked: false,
           closeConfirmation: false,
           closeIntent: null,
-          managementDraft: { version: 0, dirty: false },
+          managementDraft: { version: 0, dirty: false, kind: 'none' },
           managementExit: null,
           managementDiscardedVersion: null,
+          chatDraft: { revision: 1, discard: null, sessions: [] },
           chat: {
             draft: '',
             messages: [{ role: 'assistant', text: '离线问候' }],
             status: unknownStatus ? 'unknown' : 'ready',
             failure: unknownStatus ? 'send_unknown' : null,
           },
+          activePreset: '',
+          externalTransmissionAllowed: false,
+          presets: [],
+          memories: [{ id: 'm1', revision: 1, text: '（合成）喜欢午后晒太阳的角落。' }],
+          diagnostics: [
+            { sequence: 1, run: 'run-synthetic-1', event: 'session_open', status: 'ok' },
+            { sequence: 2, run: 'run-synthetic-1', event: 'draft_sync', status: 'ok' },
+            { sequence: 3, run: 'run-synthetic-2', event: 'memory_query', status: 'ok' },
+          ],
+          notice: null,
+          modelSettings: null,
+          persistenceEnabled: true,
+          activeBuddyId: 'buddy-synthetic',
+          buddiesRevision: 2,
+          buddies: [
+            { id: 'buddy-synthetic', label: '绒绒', profileRevision: 1, personaRevision: 1, modelRevision: 1 },
+          ],
+          activeBuddyPersona: '（合成）一只喜欢晒太阳、说话慢吞吞的猫。',
+          buddyCommit: null,
+          activeSessionId: 'sess-synthetic-1',
+          sessionsRevision: 3,
+          sessions: [
+            { id: 'sess-synthetic-1', label: '日常', archived: false, status: 'ready' },
+            { id: 'sess-synthetic-0', label: '旧对话', archived: true, status: 'ready' },
+          ],
+          sessionIsolationAllowed: false,
         };
         const calls = [];
         const windowCommands = [];
@@ -137,11 +166,20 @@
               bump();
               break;
             case 'revoke':
+              // 撤权快照必须满足冻结协议：目录/注册表清空、无正文、人设为 null。
               state.revoked = true;
               state.chat.draft = '';
               state.chat.messages = [];
               state.chat.status = 'ready';
               state.chat.failure = null;
+              state.chatDraft = { revision: state.chatDraft.revision + 1, discard: null, sessions: [] };
+              state.activeBuddyId = null;
+              state.buddies = [];
+              state.activeBuddyPersona = null;
+              state.buddyCommit = null;
+              state.activeSessionId = null;
+              state.sessions = [];
+              state.sessionIsolationAllowed = false;
               bump();
               break;
             default:
@@ -298,8 +336,8 @@
         check('main view mounts', textarea instanceof HTMLTextAreaElement);
         check(
           'offline status is explicit',
-          document.body.textContent.includes('离线验证') &&
-            document.body.textContent.includes('不连接真实模型'),
+          document.title.includes('离线验证') &&
+            document.body.textContent.includes('仅本地'),
         );
         check('initial host message renders', document.body.textContent.includes('离线问候'));
         check('no error banner on boot', document.querySelector('.error-banner') === null);
@@ -556,7 +594,10 @@
       }
 
       try {
-        if (test.windowLabel === 'main') {
+        // shot=1 仅供截图/目检：跳过自动断言序列，保持启动后的干净界面。
+        if (new URLSearchParams(location.search).get('shot') === '1') {
+          document.getElementById('assertions').textContent = 'TEST_STATUS=SKIPPED (shot mode)';
+        } else if (test.windowLabel === 'main') {
           await runMain();
         } else {
           await runPet();

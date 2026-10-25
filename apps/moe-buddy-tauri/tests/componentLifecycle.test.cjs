@@ -1,24 +1,29 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const ts = require('typescript');
 const vue = require('vue');
+const {
+  createModuleRequire,
+  transpiledMainViewScript,
+} = require('./mainViewHarness.cjs');
 
-// Execute the actual component script with controlled IPC completion. This does
-// not add a production inspection API or pretend to verify DOM rendering.
+// Execute the actual component script (with its composables) under controlled
+// IPC completion. This does not add a production inspection API or pretend to
+// verify DOM rendering.
 function component() {
   const sourcePath = path.join(__dirname, '../src/app/MainView.vue');
-  const source = fs.readFileSync(sourcePath, 'utf8').match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1];
-  const script = ts.transpileModule(source + `
+  const script = transpiledMainViewScript(`
     module.exports.probe = {
       applyResponse, beginEditMemory, saveMemory,
       confirmMemoryEditSwitch, cancelMemoryEditSwitch,
-      activePanel, memoryDraft, memoryEdit, memories, memoryEditMissingTarget,
-      pendingMemoryEditSwitch, snapshot, snapshots,
+      activePanel, memoryDraft, memoryEdit, memoryEditMissingTarget,
+      pendingMemoryEditSwitch, snapshot,
+      get memories() { return link.memories; },
+      get snapshots() { return link.snapshots; },
     };
-  `, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  `);
+  const calls = [];
   let complete;
   const pending = new Promise((resolve) => { complete = resolve; });
   const beforeUnmount = [];
@@ -29,29 +34,24 @@ function component() {
     exports: exported.exports,
     setTimeout,
     clearTimeout,
-    require(name) {
-      if (name === 'vue') return {
-        ...vue,
-        onMounted() {},
-        onBeforeUnmount(callback) { beforeUnmount.push(callback); },
-      };
-      if (name === '../platform/tauri') return {
-        dispatchPrototype: () => pending,
-        updateManagementDraftState: async (version, dirty, kind) => ({ version, dirty, kind }),
-      };
-      if (name === './MaterialPanel.vue') return {};
-      if (name.startsWith('../core/')) {
-        return require(path.join(__dirname, '../.test-build', name.slice('../core/'.length) + '.js'));
-      }
-      // 组件化后视图脚本会导入 base 呈现组件；本测试只执行脚本逻辑，不渲染模板。
-      if (name.startsWith('./base/')) return {};
-      throw new Error(`Unexpected component dependency: ${name}`);
-    },
+    document: { documentElement: { dataset: {} } },
   };
+  context.require = createModuleRequire({
+    contextGlobals: context,
+    vueModule: {
+      ...vue,
+      onMounted() {},
+      onBeforeUnmount(callback) { beforeUnmount.push(callback); },
+    },
+    tauri: {
+        dispatchPrototype: () => pending,
+        updateManagementDraftState: async (version, dirty, kind) => ({ version, dirty, kind }),    },
+  });
   scope.run(() => vm.runInNewContext(script, context, { filename: sourcePath }));
   let unmounted = false;
   return {
     api: exported.exports.probe,
+    calls,
     complete,
     unmount() {
       if (unmounted) return;

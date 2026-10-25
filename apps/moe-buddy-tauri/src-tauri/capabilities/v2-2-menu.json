@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "v2-2-menu",
+  "description": "V2-2 右键菜单：只监听宿主事件，不授予窗口、文件、网络或对话框权限",
+  "windows": ["menu"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

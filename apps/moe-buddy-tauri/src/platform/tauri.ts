@@ -14,21 +14,39 @@ import {
 } from '../core/material';
 import {
   IPC,
+  dispatchCommandAllowed,
   dispatchContext,
   dispatchEnvelope,
-  dispatchSourceAllowed,
+  frameSourceAllowed,
+  materialCommandAllowed,
+  materialStateAllowed,
+  showMainPageAllowed,
+  snapshotSourceAllowed,
   windowCommandAllowed,
   windowCommandPayload,
   type DispatchCommand,
+  type ShowMainPage,
   type WindowCommand,
 } from '../core/protocol';
 import { parseSnapshotResponse } from '../core/snapshot';
+import {
+  parseBubbleOpenPayload,
+  parseBubbleSnapshot,
+  parseFloatEnvelope,
+  parseMenuOpenPayload,
+  parseMenuSnapshot,
+  type BubbleOpenPayload,
+  type BubbleSnapshot,
+  type MenuOpenPayload,
+  type MenuSnapshot,
+} from '../core/floaters';
 import type {
   BuddyExpectation,
   HitMaskPayload,
   ManagementDraftAck,
   ManagementDraftKind,
   MaterialFrameTriple,
+  PrototypeError,
   SnapshotResponse,
 } from '../core/types';
 
@@ -79,26 +97,48 @@ function parseSnapshotOrThrow(payload: unknown): SnapshotResponse {
   return parsed;
 }
 
+/**
+ * 快照读取按窗口分流：main 读取完整快照并按冻结契约严格解析（携带管理稿
+ * 同步副作用）；bubble/menu 走 requestRawSnapshot 只拿宿主过滤后的受限视图。
+ */
 export async function requestSnapshot(): Promise<SnapshotResponse> {
-  assertDispatchSource();
-  const payload = await invokeFixed<unknown>(
+  assertMainWindow();
+  return parseSnapshotOrThrow(await requestRawSnapshot());
+}
+
+/** 浮窗原始读取：返回宿主按窗口收窄的信封，由调用方按本窗口解析器解释。 */
+export async function requestRawSnapshot(): Promise<unknown> {
+  const label = currentWindowLabel();
+  if (label !== null && !snapshotSourceAllowed(label)) {
+    throw new PrototypeBoundaryError(
+      'dispatch_source_not_allowed',
+      '当前窗口不允许读取聊天状态',
+    );
+  }
+  return invokeFixed<unknown>(
     IPC.snapshot,
     undefined,
     'snapshot_unavailable',
     '无法从桌面宿主读取聊天状态',
   );
-  return parseSnapshotOrThrow(payload);
 }
 
 /**
  * 受控派发：`{ command, context }` 是冻结负载。`context` 必须由调用方在发起
  * 命令时捕获，本适配层不使用“当前伙伴”临时替换，也不提供省略上下文的重载。
+ * 气泡窗只允许 set_draft/send；菜单没有任何业务派发命令。
  */
 export async function dispatchPrototype(
   command: DispatchCommand,
   expectation: BuddyExpectation,
 ): Promise<SnapshotResponse> {
-  assertDispatchSource();
+  const label = currentWindowLabel();
+  if (label !== null && !dispatchCommandAllowed(label, command)) {
+    throw new PrototypeBoundaryError(
+      'dispatch_source_not_allowed',
+      '当前窗口不允许派发该聊天命令',
+    );
+  }
   const envelope = dispatchEnvelope(command, expectation);
   const payload = await invokeFixed<unknown>(
     IPC.dispatch,
@@ -109,6 +149,62 @@ export async function dispatchPrototype(
   return parseSnapshotOrThrow(payload);
 }
 
+/** 派发回执里的安全错误形状（与冻结 errorFields 一致）；非法形状按回包丢失处理。 */
+function parseReplyError(value: unknown): PrototypeError | null | undefined {
+  if (value === null) return null;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  if (
+    typeof record.code !== 'string' ||
+    typeof record.message !== 'string' ||
+    (record.disposition !== 'not_executed' &&
+      record.disposition !== 'settled' &&
+      record.disposition !== 'unknown')
+  ) {
+    return undefined;
+  }
+  return { code: record.code, message: record.message, disposition: record.disposition };
+}
+
+/**
+ * 浮窗受限派发（仅 bubble）：宿主在返回前把回执快照按窗口收窄，这里只解出
+ * 安全错误；`snapshot` 不回填（成功后的展示由受限快照事件驱动）。
+ */
+export async function dispatchBubbleCommand(
+  command: DispatchCommand,
+  expectation: BuddyExpectation,
+): Promise<SnapshotResponse> {
+  const label = currentWindowLabel();
+  if (label !== null && label !== 'bubble') {
+    throw new PrototypeBoundaryError(
+      'dispatch_source_not_allowed',
+      '气泡派发只允许气泡窗口调用',
+    );
+  }
+  if (!dispatchCommandAllowed('bubble', command)) {
+    throw new PrototypeBoundaryError(
+      'dispatch_source_not_allowed',
+      '当前窗口不允许派发该聊天命令',
+    );
+  }
+  const envelope = dispatchEnvelope(command, expectation);
+  const payload = await invokeFixed<unknown>(
+    IPC.dispatch,
+    { command: envelope.command, context: envelope.context },
+    'dispatch_unavailable',
+    '桌面宿主未能完成聊天命令',
+  );
+  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+    throw new PrototypeBoundaryError('invalid_snapshot', '桌面宿主返回了无法识别的聊天状态');
+  }
+  const record = payload as Record<string, unknown>;
+  const error = parseReplyError(record.error);
+  if (error === undefined) {
+    throw new PrototypeBoundaryError('invalid_snapshot', '桌面宿主返回了无法识别的聊天状态');
+  }
+  return { snapshot: null, error };
+}
+
 /** 管理编辑同步同样携带发起时捕获的伙伴上下文与必填种类；回执仍只有 `{ version, dirty }`。 */
 export async function updateManagementDraftState(
   version: number,
@@ -116,7 +212,7 @@ export async function updateManagementDraftState(
   kind: ManagementDraftKind,
   expectation: BuddyExpectation,
 ): Promise<ManagementDraftAck> {
-  assertDispatchSource();
+  assertMainWindow();
   const payload = await invokeFixed<unknown>(
     IPC.managementDraftState,
     { version, dirty, kind, context: dispatchContext(expectation) },
@@ -146,20 +242,21 @@ export async function updateManagementDraftState(
 /**
  * 窗口命令适配：主窗 `show_chat | hide_chat | quit` 必须由调用方传入发起时
  * 捕获的完整伙伴上下文；适配层只固化该值，绝不在异步前改读“当前伙伴”。
- * 宠物窗仅保留既有 show_chat 聚焦与呈现/拖动，不携带伙伴上下文。
+ * show_main 携带白名单页面；open_menu 可携带宠物窗内锚点。
  */
 export async function invokeWindowCommand(
   command: WindowCommand,
   expectation?: BuddyExpectation,
+  extra?: { page?: ShowMainPage; anchor?: { x: number; y: number } },
 ): Promise<void> {
   const label = currentWindowLabel();
-  if (label !== null && !windowCommandAllowed(label, command)) {
+  if (label !== null && !windowCommandAllowed(label, command, extra?.page)) {
     throw new PrototypeBoundaryError(
       'window_command_not_allowed',
       '当前窗口不允许执行该窗口命令',
     );
   }
-  const payload = windowCommandPayload(command, label, expectation);
+  const payload = windowCommandPayload(command, label, expectation, extra);
   await invokeFixed<unknown>(
     IPC.window,
     { ...payload },
@@ -168,9 +265,9 @@ export async function invokeWindowCommand(
   );
 }
 
-function assertDispatchSource(): void {
+function assertMainWindow(): void {
   const label = currentWindowLabel();
-  if (label !== null && !dispatchSourceAllowed(label)) {
+  if (label !== null && label !== 'main') {
     throw new PrototypeBoundaryError(
       'dispatch_source_not_allowed',
       '聊天读取与派发仅允许主窗口调用',
@@ -201,6 +298,10 @@ export async function setHitMask(mask: HitMaskPayload): Promise<void> {
 }
 
 export async function requestFrame(): Promise<MaterialFrameDescriptor> {
+  const label = currentWindowLabel();
+  if (label !== null && !frameSourceAllowed(label)) {
+    throw new PrototypeBoundaryError('frame_not_allowed', '动画帧状态只允许主窗与宠物窗读取');
+  }
   const payload = await invokeFixed<unknown>(
     IPC.frame,
     undefined,
@@ -214,8 +315,15 @@ export async function requestFrame(): Promise<MaterialFrameDescriptor> {
   return parsed;
 }
 
-/** main/pet 都可读的纯呈现查询；不含路径、伙伴信息、票据或业务正文。 */
+/** main/pet 读取呈现状态；menu 只读播放元数据；气泡不读素材。 */
 export async function requestMaterialState(): Promise<MaterialState> {
+  const label = currentWindowLabel();
+  if (label !== null && !materialStateAllowed(label)) {
+    throw new PrototypeBoundaryError(
+      'material_state_not_allowed',
+      '当前窗口不允许读取素材状态',
+    );
+  }
   const payload = await invokeFixed<unknown>(
     IPC.materialState,
     undefined,
@@ -230,18 +338,18 @@ export async function requestMaterialState(): Promise<MaterialState> {
 }
 
 /**
- * 素材命令只允许主窗；发起时捕获的完整伙伴 context 原样携带，不用“当前伙伴”
- * 替换。回复只解析为冻结的 `{ ok, state, error }`。
+ * 素材命令 main 全量保留；菜单只允许 play。发起时捕获的完整伙伴 context 原样
+ * 携带，不用“当前伙伴”替换。回复只解析为冻结的 `{ ok, state, error }`。
  */
 export async function dispatchMaterialCommand(
   command: MaterialCommand,
   expectation: BuddyExpectation,
 ): Promise<MaterialReply> {
   const label = currentWindowLabel();
-  if (label !== null && label !== 'main') {
+  if (label !== null && !materialCommandAllowed(label, command)) {
     throw new PrototypeBoundaryError(
       'material_command_not_allowed',
-      '素材命令只允许主窗口调用',
+      '当前窗口不允许执行该素材命令',
     );
   }
   const envelope = {
@@ -357,5 +465,76 @@ export function listenHitMaskErrorEvents(
 ): Promise<UnlistenFn> {
   return listen<unknown>(IPC.hitMaskErrorEvent, (event) => {
     handler(parseHitMaskError(event.payload));
+  });
+}
+
+/**
+ * V2-2 浮窗事件：打开参数与受限快照只由宿主定向发往对应窗口，
+ * 不做全局广播。负载形状未知时按未打开/无数据处理。
+ */
+export function listenBubbleOpenEvents(
+  handler: (payload: BubbleOpenPayload | null) => void,
+): Promise<UnlistenFn> {
+  return listen<unknown>(IPC.bubbleOpenEvent, (event) => {
+    handler(parseBubbleOpenPayload(event.payload));
+  });
+}
+
+export function listenMenuOpenEvents(
+  handler: (payload: MenuOpenPayload | null) => void,
+): Promise<UnlistenFn> {
+  return listen<unknown>(IPC.menuOpenEvent, (event) => {
+    handler(parseMenuOpenPayload(event.payload));
+  });
+}
+
+/** 气泡窗的受限快照事件（独立事件名，宿主定向发布）；非法负载明确丢弃。 */
+export function listenBubbleSnapshotEvents(
+  handler: (snapshot: BubbleSnapshot | null) => void,
+): Promise<UnlistenFn> {
+  return listen<unknown>(IPC.bubbleSnapshotEvent, (event) => {
+    handler(parseFloatEnvelope(event.payload, parseBubbleSnapshot));
+  });
+}
+
+/** 菜单窗的受限快照事件（独立事件名，宿主定向发布）；非法负载明确丢弃。 */
+export function listenMenuSnapshotEvents(
+  handler: (snapshot: MenuSnapshot | null) => void,
+): Promise<UnlistenFn> {
+  return listen<unknown>(IPC.menuSnapshotEvent, (event) => {
+    handler(parseFloatEnvelope(event.payload, parseMenuSnapshot));
+  });
+}
+
+/**
+ * 宿主定向发给主窗的导航事件（show_main 触发）。页面必须在白名单内，
+ * 未知页面整条丢弃；主窗收到后走自己的 Hide/Open 回执流程切页。
+ */
+export function listenMainNavigateEvents(
+  handler: (page: ShowMainPage | null) => void,
+): Promise<UnlistenFn> {
+  return listen<unknown>(IPC.mainNavigateEvent, (event) => {
+    const payload = event.payload;
+    if (
+      typeof payload === 'object' &&
+      payload !== null &&
+      'page' in payload &&
+      typeof (payload as { page: unknown }).page === 'string' &&
+      showMainPageAllowed((payload as { page: string }).page)
+    ) {
+      handler((payload as { page: ShowMainPage }).page);
+      return;
+    }
+    handler(null);
+  });
+}
+
+/**
+ * 气泡打开前通知主窗：正停在对话页的主窗先 flush 本地草稿，
+ * 气泡随后读取的快照才携带最新权威草稿。
+ */
+export function listenBubbleOpeningEvents(handler: () => void): Promise<UnlistenFn> {
+  return listen<unknown>(IPC.bubbleOpeningEvent, () => {
+    handler();
   });
 }
