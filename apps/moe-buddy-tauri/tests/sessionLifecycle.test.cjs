@@ -1,57 +1,52 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const ts = require('typescript');
 const vue = require('vue');
+const {
+  createModuleRequire,
+  transpiledMainViewScript,
+} = require('./mainViewHarness.cjs');
 const { parseSnapshot } = require('../.test-build/snapshot.js');
 
-// Executes the production MainView script with controlled IPC completion. This
-// checks the real component logic (draft-first transitions, session scoping,
-// Unknown isolation, archived read-only, revoke/unmount) without adding a
-// production inspection API or claiming DOM/WebView2 verification.
-//
-// Incremental real-WebView2 DOM smoke plan for the next round (not run here and
-// not accepted against the D-only baseline host): with the A host landed, start
-// one isolated --data-dir host and assert via real form/button input:
-// 1) session list renders the host-issued labels/revision and no old draft text;
-// 2) typing then switching flushes set_draft for the old session before the
-//    lifecycle command, and the new session's composer is empty;
-// 3) switching back restores the old session's own draft, never B's text;
-// 4) a synthetic send-unknown session shows the isolation entry; creating a new
-//    session keeps the old one Unknown and never re-sends the old draft;
-// 5) archiving the current session keeps it selectable, disables send, and
-//    offers no unarchive/delete control;
-// 6) a forced rule-0 conflicting lifecycle response keeps the draft and shows a
-//    truthful host rejection; revoke clears the list and draft; unloading the
-//    main window while a lifecycle reply is in flight writes nothing back.
+// Executes the production MainView script (with its composables) under
+// controlled IPC completion. This checks the real component logic (draft-first
+// transitions, session scoping, Unknown isolation, archived read-only,
+// revoke/unmount) without adding a production inspection API or claiming
+// DOM/WebView2 verification.
 
 function component() {
   const sourcePath = path.join(__dirname, '../src/app/MainView.vue');
-  const source = fs.readFileSync(sourcePath, 'utf8').match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1];
-  const script = ts.transpileModule(source + `
+  const script = transpiledMainViewScript(`
     const sessionDrafts = {
-      recall: (id) => buddyDrafts.recallEntry(buddyTarget.expectedBuddyId, id)?.text ?? null,
-      recallEntry: (id) => buddyDrafts.recallEntry(buddyTarget.expectedBuddyId, id),
-      has: (id) => buddyDrafts.peek(buddyTarget.expectedBuddyId, id) !== null,
-      get size() { return buddyDrafts.count(buddyTarget.expectedBuddyId); },
+      recall: (id) => link.buddyDrafts.recallEntry(link.buddyTarget.expectedBuddyId, id)?.text ?? null,
+      recallEntry: (id) => link.buddyDrafts.recallEntry(link.buddyTarget.expectedBuddyId, id),
+      has: (id) => link.buddyDrafts.peek(link.buddyTarget.expectedBuddyId, id) !== null,
+      get size() { return link.buddyDrafts.count(link.buddyTarget.expectedBuddyId); },
     };
     module.exports.probe = {
-      applyResponse, handleDraftSettled, startNewSession, switchToSession,
+      applyResponse, startNewSession, switchToSession,
       requestArchiveSession, confirmArchiveSession, send, onDraftInput,
-      snapshot, snapshots, draft, commandLock, commandUnconfirmed,
+      snapshot, draft, commandUnconfirmed,
       sendIsolationAllowed, canSend, canCompose, canMutate, sendBlockade,
-      activeSessionArchived, sessionCatalog, sessions, sessionDrafts,
-      buddyDrafts, buddyTarget, buddyScopeGeneration,
+      activeSessionArchived, sessions,
+      sessionDrafts,
       archiveArmed, newSessionBlockReason, switchSessionBlockReason,
-      archiveBlockReason, activeSessionId, lastError, sessionsRevision,
+      archiveBlockReason, activeSessionId, lastError,
       initialize,
+      get handleDraftSettled() { return link.handleDraftSettled; },
+      get snapshots() { return link.snapshots; },
+      get commandLock() { return link.commandLock; },
+      get buddyDrafts() { return link.buddyDrafts; },
+      get buddyTarget() { return link.buddyTarget; },
+      get buddyScopeGeneration() { return link.buddyScopeGeneration; },
+      get sessionCatalog() { return displaySessionCatalog(snapshot.value); },
+      get sessionsRevision() { return link.sessionsRevision; },
     };
-  `, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  `);
   const calls = [];
-  const beforeUnmount = [];
   let nextSnapshotValue = null;
+  const beforeUnmount = [];
   const scope = vue.effectScope();
   const exported = { exports: {} };
   const context = {
@@ -62,13 +57,15 @@ function component() {
     // 生产 initialize 会记录/清理监听释放标记；真实 DOM 由 native smoke 覆盖，
     // 这里只提供最小属性载体以走通同一初始化路径。
     document: { documentElement: { dataset: {} } },
-    require(name) {
-      if (name === 'vue') return {
-        ...vue,
-        onMounted() {},
-        onBeforeUnmount(callback) { beforeUnmount.push(callback); },
-      };
-      if (name === '../platform/tauri') return {
+  };
+  context.require = createModuleRequire({
+    contextGlobals: context,
+    vueModule: {
+      ...vue,
+      onMounted() {},
+      onBeforeUnmount(callback) { beforeUnmount.push(callback); },
+    },
+    tauri: {
         dispatchPrototype: (command, context) =>
           new Promise((resolve, reject) => { calls.push({ command, context, resolve, reject }); }),
         updateManagementDraftState: async (version, dirty) => ({ version, dirty }),
@@ -76,16 +73,8 @@ function component() {
         listenFrameEvents: async () => () => {},
         listenSnapshotEvents: async () => () => {},
         requestFrame: async () => ({ frameIndex: 0, paused: false, faulted: false }),
-        requestSnapshot: async () => ({ snapshot: nextSnapshotValue, error: null }),
-      };
-      if (name.startsWith('../core/')) {
-        return require(path.join(__dirname, '../.test-build', name.slice('../core/'.length) + '.js'));
-      }
-      // 组件化后视图脚本会导入 base 呈现组件；本测试只执行脚本逻辑，不渲染模板。
-      if (name.startsWith('./base/')) return {};
-      throw new Error(`Unexpected component dependency: ${name}`);
-    },
-  };
+        requestSnapshot: async () => ({ snapshot: nextSnapshotValue, error: null }),    },
+  });
   scope.run(() => vm.runInNewContext(script, context, { filename: sourcePath }));
   let unmounted = false;
   return {

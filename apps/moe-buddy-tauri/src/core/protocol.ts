@@ -1,4 +1,5 @@
 import { IPC_CONTRACT } from './contract';
+import type { MaterialCommand } from './material';
 import type { BuddyExpectation, ManagementExitView, PanelName, SessionExpectation } from './types';
 
 /** 与 Rust 宿主冻结的 IPC 名称。前端不得另造命令或事件。 */
@@ -9,6 +10,8 @@ export const IPC = {
   setHitMask: 'prototype_set_hit_mask',
   frame: 'prototype_frame',
   snapshotEvent: 'prototype://snapshot',
+  bubbleSnapshotEvent: 'prototype://snapshot-bubble',
+  menuSnapshotEvent: 'prototype://snapshot-menu',
   frameEvent: 'prototype://frame',
   hitMaskErrorEvent: 'prototype://hit-mask-error',
   managementDraftState: 'prototype_management_draft_state',
@@ -16,6 +19,10 @@ export const IPC = {
   materialCommand: 'prototype_material_command',
   materialPixels: 'prototype_material_pixels',
   materialEvent: 'prototype://material',
+  bubbleOpenEvent: 'prototype://bubble',
+  menuOpenEvent: 'prototype://menu',
+  mainNavigateEvent: 'prototype://navigate',
+  bubbleOpeningEvent: 'prototype://bubble-opening',
 } as const;
 
 export const WINDOW_COMMANDS = [
@@ -26,11 +33,20 @@ export const WINDOW_COMMANDS = [
   'toggle_pause',
   'start_dragging',
   'quit',
+  'open_bubble',
+  'open_menu',
+  'close_self',
+  'show_main',
 ] as const;
 
 export type WindowCommand = (typeof WINDOW_COMMANDS)[number];
 
-export type WindowLabel = 'main' | 'pet';
+export type WindowLabel = 'main' | 'pet' | 'bubble' | 'menu';
+
+/** show_main 允许的页面参数；宿主定向发导航事件，由主窗走自己的回执流程。 */
+export const SHOW_MAIN_PAGES = ['chat', 'memory', 'ability'] as const;
+
+export type ShowMainPage = (typeof SHOW_MAIN_PAGES)[number];
 
 /** 与 Rust 端 `open_panel`/`hide_panel` 的 panel 取值完全一致。 */
 export const PANELS = ['presets', 'memory', 'diagnostics'] as const satisfies readonly PanelName[];
@@ -266,14 +282,19 @@ export function refreshDiagnosticsCommand(): DispatchCommand {
 
 /**
  * 主窗必须在发起时携带完整伙伴上下文的窗口命令。宠物窗只保留既有的
- * show_chat 聚焦与呈现/拖动，不能借窗口命令隐藏聊天、退出或读取伙伴目录。
+ * show_chat 与呈现/拖动/浮窗入口，不能借窗口命令隐藏聊天、退出或读取伙伴目录。
  */
 export const WINDOW_CONTEXT_COMMANDS = IPC_CONTRACT.windowContextCommands as readonly WindowCommand[];
 
-/** `prototype_window` 的冻结负载：主窗上下文命令带 `context`，纯呈现命令不带。 */
+/**
+ * `prototype_window` 的冻结负载：主窗上下文命令带 `context`，show_main 带
+ * 页面参数，open_menu 可带宠物窗内锚点，纯呈现命令不带额外字段。
+ */
 export interface WindowCommandEnvelope {
   command: WindowCommand;
   context?: DispatchContext;
+  page?: ShowMainPage;
+  anchor?: { x: number; y: number };
 }
 
 export function windowCommandRequiresContext(command: WindowCommand): boolean {
@@ -284,7 +305,20 @@ export function windowCommandPayload(
   command: WindowCommand,
   label: string | null | undefined,
   expectation?: BuddyExpectation,
+  extra?: { page?: ShowMainPage; anchor?: { x: number; y: number } },
 ): WindowCommandEnvelope {
+  if (!windowCommandAllowed(label ?? undefined, command, extra?.page)) {
+    throw new TypeError(`window ${label ?? 'unknown'} cannot run ${command}`);
+  }
+  if (command === 'show_main') {
+    if (extra?.page === undefined || !showMainPageAllowed(extra.page)) {
+      throw new TypeError('show_main requires a whitelisted page');
+    }
+    return { command, page: extra.page };
+  }
+  if (command === 'open_menu' && extra?.anchor !== undefined) {
+    return { command, anchor: { ...extra.anchor } };
+  }
   if (label === 'pet' && (command === 'hide_chat' || command === 'quit')) {
     throw new TypeError('pet window cannot hide chat or quit the application');
   }
@@ -298,36 +332,110 @@ export function windowCommandPayload(
   return { command };
 }
 
-/** 读取与派发只允许 main；其他窗口只能使用窗口命令与宠物绘制命令。 */
-export function dispatchSourceAllowed(label: string | null | undefined): boolean {
-  return label === 'main';
+/** 读取与派发按「标签×命令」矩阵收口；完整标签矩阵在 Rust 侧逐条复验。 */
+
+/** 快照读取：main 拿完整快照，bubble/menu 只拿宿主过滤后的受限视图。 */
+export function snapshotSourceAllowed(label: string | null | undefined): boolean {
+  return label === 'main' || label === 'bubble' || label === 'menu';
 }
 
 /**
- * 会话列表、新建、切换与归档都是业务入口，只授予主窗；宠物/设置窗不能借目录
- * 读取正文或变更会话。真正的复验仍在应用层。
+ * 业务派发矩阵：main 保留全部命令；bubble 只允许当前会话的 set_draft/send；
+ * 菜单没有任何业务派发命令（不派发 open_panel，也不派发 select_preset）。
  */
+export function dispatchCommandAllowed(
+  label: string | null | undefined,
+  command: DispatchCommand,
+): boolean {
+  if (label === 'main') return true;
+  if (label === 'bubble') {
+    return command.kind === 'set_draft' || command.kind === 'send';
+  }
+  return false;
+}
+
+/** 管理稿同步、会话/伙伴生命周期仍然只授予主窗。 */
 export function sessionLifecycleAllowed(label: string | null | undefined): boolean {
   return label === 'main';
 }
 
-/**
- * 伙伴创建/选择/改名同样只授予主窗；原生窗口与托盘动作由宿主取得当前受信
- * 上下文，WebView 不能借窗口命令绕过注册表校验。
- */
 export function buddyLifecycleAllowed(label: string | null | undefined): boolean {
   return label === 'main';
 }
 
-/** show/hide/pause 两个窗口都可请求；拖动仅 pet，退出与隐藏聊天仅 main。 */
+/** 帧状态只属于主窗与宠物窗的呈现链；浮窗不得读取。 */
+export function frameSourceAllowed(label: string | null | undefined): boolean {
+  return label === 'main' || label === 'pet';
+}
+
+/** 素材状态 main/pet 可读；菜单只读播放元数据。 */
+export function materialStateAllowed(label: string | null | undefined): boolean {
+  return label === 'main' || label === 'pet' || label === 'menu';
+}
+
+/** 素材命令 main 全量保留；菜单只允许 play，暂停/继续走既有 toggle_pause。 */
+export function materialCommandAllowed(
+  label: string | null | undefined,
+  command: MaterialCommand,
+): boolean {
+  if (label === 'main') return true;
+  if (label === 'menu') return command.type === 'play';
+  return false;
+}
+
+/**
+ * 窗口命令矩阵（标签×子命令×参数）；Rust 侧按同一矩阵默认拒绝。
+ * - main 保留既有命令；pet 另有拖动与打开气泡/菜单；
+ * - bubble 只能 show_chat / close_self / show_main(白名单页面)；
+ * - menu 不能 start_dragging、不能 hide_chat。
+ */
 export function windowCommandAllowed(
   label: string | null | undefined,
   command: WindowCommand,
+  page?: string,
 ): boolean {
-  if (label !== 'main' && label !== 'pet') return false;
-  if (command === 'start_dragging') return label === 'pet';
-  if (command === 'quit') return label === 'main';
-  // 宠物窗只保留既有 show_chat 聚焦与宠物呈现/拖动；隐藏聊天只能由主窗发起。
-  if (command === 'hide_chat') return label === 'main';
-  return true;
+  // 参数与子命令绑定：只有 show_main 接受页面参数，其余命令带参数即拒绝；
+  // show_main 的页面必须在白名单内。
+  if (page !== undefined && command !== 'show_main') return false;
+  if (command === 'show_main' && (page === undefined || !showMainPageAllowed(page))) {
+    return false;
+  }
+  switch (label) {
+    case 'main':
+      return (
+        command === 'show_chat' ||
+        command === 'hide_chat' ||
+        command === 'show_pet' ||
+        command === 'hide_pet' ||
+        command === 'toggle_pause' ||
+        command === 'quit'
+      );
+    case 'pet':
+      return (
+        command === 'show_chat' ||
+        command === 'toggle_pause' ||
+        command === 'start_dragging' ||
+        command === 'open_bubble' ||
+        command === 'open_menu'
+      );
+    case 'bubble':
+      return command === 'show_chat' || command === 'close_self' || command === 'show_main';
+    case 'menu':
+      return (
+        command === 'show_chat' ||
+        command === 'hide_pet' ||
+        command === 'toggle_pause' ||
+        command === 'quit' ||
+        command === 'close_self' ||
+        command === 'open_bubble' ||
+        command === 'show_main'
+      );
+    default:
+      return false;
+  }
+}
+
+/** show_main 的页面参数白名单；越权页面由宿主拒绝。 */
+export function showMainPageAllowed(page: string): page is ShowMainPage {
+  return (SHOW_MAIN_PAGES as readonly string[]).includes(page);
 }

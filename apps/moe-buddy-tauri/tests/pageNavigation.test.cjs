@@ -3,27 +3,32 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const ts = require('typescript');
 const vue = require('vue');
+const {
+  createModuleRequire,
+  transpiledMainViewScript,
+} = require('./mainViewHarness.cjs');
 
-// 六页导航回归：执行真实 MainView <script setup>，用受控 IPC 完成回执驱动
-// Hide/Open。组件级逻辑与回执语义在这里验证；真实 DOM 呈现由 native smoke 覆盖。
+// 十五页导航回归：执行真实 MainView <script setup> 与组合式函数源码，
+// 用受控 IPC 完成回执驱动 Hide/Open。组件级逻辑与回执语义在这里验证；
+// 真实 DOM 呈现由 native smoke 覆盖。
 function component() {
   const sourcePath = path.join(__dirname, '../src/app/MainView.vue');
-  const source = fs.readFileSync(sourcePath, 'utf8').match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1];
-  const script = ts.transpileModule(source + `
+  const script = transpiledMainViewScript(`
     module.exports.probe = {
       applyResponse, requestPage, cancelPanelLeave, confirmPanelLeave, onDraftInput,
       initialize, lastError, setError, markCommandUnknown, commandUnconfirmed,
       requestRevoke, confirmRevoke, canRequestRevoke,
-      activePage, activePanel, panelBusy, pageNavigating,
-      pendingPanelLeave, pendingLeavePage,
+      activePage, activePanel, panelBusy, pendingPanelLeave,
       draft, rememberDraft, memoryDraft, memoryEdit,
       buddyCreateOpen, buddyRenameOpen, buddyForm, buddyRenameLabel,
-      revokeArmed, snapshot, snapshots,
+      revokeArmed, snapshot,
+      get pageNavigating() { return link.pageNavigating; },
+      get pendingLeavePage() { return link.pendingLeavePage; },
+      get snapshots() { return link.snapshots; },
     };
-  `, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-
+  `);
+  const calls = [];
   const dispatches = [];
   let refreshResponse;
   const beforeUnmount = [];
@@ -35,35 +40,24 @@ function component() {
     setTimeout,
     clearTimeout,
     document: { documentElement: { dataset: {} }, getElementById: () => null },
-    require(name) {
-      if (name === 'vue') {
-        return {
-          ...vue,
-          onMounted() {},
-          onBeforeUnmount(callback) { beforeUnmount.push(callback); },
-        };
-      }
-      if (name === '../platform/tauri') {
-        return {
-          dispatchPrototype: (command, expectation) =>
-            new Promise((resolve, reject) => {
-              dispatches.push({ command, expectation, resolve, reject });
-            }),
-          updateManagementDraftState: async (version, dirty, kind) => ({ version, dirty, kind }),
-          listenSnapshotEvents: async () => () => {},
-          listenFrameEvents: async () => () => {},
-          requestSnapshot: async () => refreshResponse,
-        };
-      }
-      if (name === './MaterialPanel.vue') return {};
-      if (name.startsWith('../core/')) {
-        return require(path.join(__dirname, '../.test-build', name.slice('../core/'.length) + '.js'));
-      }
-      // 组件化后视图脚本会导入 base 呈现组件；本测试只执行脚本逻辑，不渲染模板。
-      if (name.startsWith('./base/')) return {};
-      throw new Error(`Unexpected component dependency: ${name}`);
-    },
   };
+  context.require = createModuleRequire({
+    contextGlobals: context,
+    vueModule: {
+      ...vue,
+      onMounted() {},
+      onBeforeUnmount(callback) { beforeUnmount.push(callback); },
+    },
+    tauri: {
+        dispatchPrototype: (command, expectation) =>
+          new Promise((resolve, reject) => {
+            dispatches.push({ command, expectation, resolve, reject });
+          }),
+        updateManagementDraftState: async (version, dirty, kind) => ({ version, dirty, kind }),
+        listenSnapshotEvents: async () => () => {},
+        listenFrameEvents: async () => () => {},
+        requestSnapshot: async () => refreshResponse,    },
+  });
   scope.run(() => vm.runInNewContext(script, context, { filename: sourcePath }));
   let unmounted = false;
   return {
@@ -139,13 +133,13 @@ function assertCommands(instance, expected) {
   });
 }
 
-test('六页导航：纯呈现页直接切换，面板页按 Hide/Open 成功回执提交', async () => {
+test('十五页导航：纯呈现页直接切换，面板页按 Hide/Open 成功回执提交', async () => {
   const instance = await booted();
   try {
     // 纯呈现页：无 IPC。
-    instance.api.requestPage('buddies');
+    instance.api.requestPage('profile');
     await instance.flush();
-    assert.equal(instance.api.activePage.value, 'buddies');
+    assert.equal(instance.api.activePage.value, 'profile');
     assert.equal(instance.dispatches.length, 0);
     instance.api.requestPage('appearance');
     await instance.flush();
@@ -160,14 +154,14 @@ test('六页导航：纯呈现页直接切换，面板页按 Hide/Open 成功回
     assert.equal(instance.api.activePanel.value, 'memory');
 
     // 模型页：先隐藏记忆，再打开预设，两步都成功才提交。
-    instance.api.requestPage('model');
+    instance.api.requestPage('presets');
     instance.reply(1, success(3));
     await instance.flush();
     assert.equal(instance.api.activePage.value, 'memory', 'Hide 成功但 Open 未回执时不提交');
     assert.equal(instance.api.activePanel.value, null, 'Hide 成功后面板先关闭，等 Open 回执');
     instance.reply(2, success(4));
     await instance.flush();
-    assert.equal(instance.api.activePage.value, 'model');
+    assert.equal(instance.api.activePage.value, 'presets');
     assert.equal(instance.api.activePanel.value, 'presets');
 
     // 诊断页：同样先隐藏预设；Open 派发要等 Hide 回执结算后才出现。
@@ -258,16 +252,16 @@ test('管理编辑离开确认：取消保留页面与草稿，确认后按回�
 test('Hide 失败：保留当前页面与面板，导航回到等待状态', async () => {
   const instance = await booted();
   try {
-    instance.api.requestPage('model');
+    instance.api.requestPage('presets');
     instance.reply(0, success(2));
     await instance.flush();
-    assert.equal(instance.api.activePage.value, 'model');
+    assert.equal(instance.api.activePage.value, 'presets');
     assert.equal(instance.api.activePanel.value, 'presets');
 
     instance.api.requestPage('chat');
     instance.reply(1, failure('panel_hide_failed'));
     await instance.flush();
-    assert.equal(instance.api.activePage.value, 'model', 'Hide 失败不得提交目标页面');
+    assert.equal(instance.api.activePage.value, 'presets', 'Hide 失败不得提交目标页面');
     assert.equal(instance.api.activePanel.value, 'presets', 'Hide 失败不得关闭面板');
     assert.equal(instance.api.pageNavigating.value, false);
     assert.equal(instance.api.panelBusy.value, false);
@@ -284,7 +278,7 @@ test('Hide 成功但 Open 失败：面板已关闭，回退聊天首页并保持
     await instance.flush();
     assert.equal(instance.api.activePage.value, 'memory');
 
-    instance.api.requestPage('model');
+    instance.api.requestPage('presets');
     instance.reply(1, success(3));
     await instance.flush();
     assert.equal(instance.api.activePanel.value, null, 'Hide 成功后面板先关闭');
@@ -327,14 +321,14 @@ test('导航期间撤权：撤权快照优先进清理路径，页面回退聊�
 
     // 撤权后面板页不可再进入：不派发任何命令。
     const before = instance.dispatches.length;
-    instance.api.requestPage('model');
+    instance.api.requestPage('presets');
     await instance.flush();
     assert.equal(instance.dispatches.length, before, '撤权后不得打开管理面板');
 
     // 撤权后纯呈现页仍可导航。
-    instance.api.requestPage('buddies');
+    instance.api.requestPage('profile');
     await instance.flush();
-    assert.equal(instance.api.activePage.value, 'buddies');
+    assert.equal(instance.api.activePage.value, 'profile');
   } finally {
     instance.unmount();
   }
@@ -352,7 +346,7 @@ test('导航期间迟到回包与连续导航：不得串页、不得重复派�
     assert.equal(instance.api.activePage.value, 'chat', '无关快照不得代替 Open 回执提交页面');
 
     // 导航在途时的新导航被忽略：不派发第二条命令。
-    instance.api.requestPage('buddies');
+    instance.api.requestPage('profile');
     assert.equal(instance.dispatches.length, 1, '导航期间连续点击不得再次派发');
 
     instance.reply(0, success(3));
@@ -381,9 +375,9 @@ test('聊天草稿与伙伴新建/改名表单跨页保留', async () => {
     instance.api.buddyRenameOpen.value = true;
     instance.api.buddyRenameLabel.value = '改名中的合成名称';
 
-    instance.api.requestPage('buddies');
+    instance.api.requestPage('profile');
     await instance.flush();
-    assert.equal(instance.api.activePage.value, 'buddies');
+    assert.equal(instance.api.activePage.value, 'profile');
     instance.api.requestPage('appearance');
     await instance.flush();
     instance.api.requestPage('chat');
@@ -405,18 +399,18 @@ test('聊天草稿与伙伴新建/改名表单跨页保留', async () => {
 test('重新读取后退出失配的管理页，侧栏可以重新打开同一面板', async () => {
   const instance = await booted();
   try {
-    instance.api.requestPage('model');
+    instance.api.requestPage('presets');
     instance.reply(0, success(2));
     await instance.flush();
     instance.refreshWith(success(3));
     await instance.api.initialize();
     assert.equal(instance.api.activePanel.value, null);
     assert.equal(instance.api.activePage.value, 'chat');
-    instance.api.requestPage('model');
+    instance.api.requestPage('presets');
     assert.equal(instance.dispatches[1].command.kind, 'open_panel');
     instance.reply(1, success(4));
     await instance.flush();
-    assert.equal(instance.api.activePage.value, 'model');
+    assert.equal(instance.api.activePage.value, 'presets');
     assert.equal(instance.api.activePanel.value, 'presets');
   } finally { instance.unmount(); }
 });
@@ -442,7 +436,7 @@ test('纯呈现页面切换保留具体 Unknown 错误及锁，不派发业务�
     instance.api.markCommandUnknown('send', 'ipc_reply_lost', 'sess-1', 'buddy-a');
     instance.api.setError('发送回包丢失；结果未知，不能自动重发。', null);
     const before = instance.api.lastError.value;
-    for (const page of ['buddies', 'appearance', 'chat']) {
+    for (const page of ['profile', 'appearance', 'chat']) {
       instance.api.requestPage(page);
       await instance.flush();
       assert.equal(instance.api.activePage.value, page);
@@ -456,13 +450,13 @@ test('纯呈现页面切换保留具体 Unknown 错误及锁，不派发业务�
 test('注册表 Unknown 拒绝打开诊断后仍可全局确认撤权', async () => {
   const instance = await booted();
   try {
-    instance.api.requestPage('buddies');
+    instance.api.requestPage('profile');
     await instance.flush();
     instance.api.markCommandUnknown('create_buddy', 'business_unknown', null, 'buddy-a');
     instance.api.requestPage('diagnostics');
     instance.reply(0, failure('buddy_storage_unknown'));
     await instance.flush();
-    assert.equal(instance.api.activePage.value, 'buddies');
+    assert.equal(instance.api.activePage.value, 'profile');
     assert.equal(instance.api.activePanel.value, null);
     assert.equal(instance.api.commandUnconfirmed.value, true);
     assert.equal(instance.api.canRequestRevoke.value, true);
@@ -519,11 +513,18 @@ test('重读保留伙伴创建/改名表单草稿与打开状态，读取失败�
 });
 
 test('模板契约：记忆编辑器独立于检索结果列表，诊断页为瀑布滚动日志台', () => {
-  const source = fs.readFileSync(path.join(__dirname, '../src/app/MainView.vue'), 'utf8');
-  const start = source.indexOf('<template>');
-  const end = source.lastIndexOf('</template>');
-  assert.ok(start >= 0 && end > start, 'MainView must keep a top-level template block');
-  const template = source.slice(start, end);
+  // V2-0 组件化后，记忆页与诊断页模板分别在各自页面组件里，主视图样式在 main-view.css。
+  const viewTemplate = (rel) => {
+    const source = fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
+    const start = source.indexOf('<template>');
+    const end = source.lastIndexOf('</template>');
+    assert.ok(start >= 0 && end > start, `${rel} must keep a top-level template block`);
+    return source.slice(start, end);
+  };
+  const memoryTemplate = viewTemplate('src/app/pages/MemoryPage.vue');
+  const diagnosticsTemplate = viewTemplate('src/app/pages/DiagnosticsPage.vue');
+  const styles = fs.readFileSync(path.join(__dirname, '../src/app/main-view.css'), 'utf8');
+  const template = memoryTemplate;
 
   const listStart = template.indexOf('<ul v-else class="memory-list">');
   const listEnd = template.indexOf('</ul>', listStart);
@@ -543,12 +544,12 @@ test('模板契约：记忆编辑器独立于检索结果列表，诊断页为�
 
   // 诊断日志台契约：role="log" 有界滚动容器 + 逐行渲染 + “回到最新”入口，
   // 等价替代旧四列表格（序号/运行/事件/状态逐字段保留在行内）。
-  assert.ok(!template.includes('diagnostic-table'), '旧四列表格不得残留');
-  const feedStart = template.indexOf('<div v-else class="diagnostic-feed-stack">');
+  assert.ok(!diagnosticsTemplate.includes('diagnostic-table'), '旧四列表格不得残留');
+  const feedStart = diagnosticsTemplate.indexOf('<div v-else class="diagnostic-feed-stack">');
   assert.ok(feedStart >= 0, '诊断页必须提供日志台容器');
-  const feedEnd = template.indexOf('<div class="divider">', feedStart);
+  const feedEnd = diagnosticsTemplate.indexOf('<div class="divider">', feedStart);
   assert.ok(feedEnd > feedStart, '日志台容器必须闭合于诊断页脚注之前');
-  const feed = template.slice(feedStart, feedEnd);
+  const feed = diagnosticsTemplate.slice(feedStart, feedEnd);
   assert.ok(feed.includes('role="log"'), '日志台必须以 role="log" 暴露日志语义');
   assert.ok(feed.includes('ref="diagnosticsFeedEl"'), '日志台必须可编程滚动定位');
   assert.ok(feed.includes('@scroll="onDiagnosticsFeedScroll"'), '滚动事件必须驱动吸附判定');
@@ -573,32 +574,58 @@ test('模板契约：记忆编辑器独立于检索结果列表，诊断页为�
 
   // 有界滚动与等宽排版契约：容器不参与整页滚动，逐行用系统等宽字体。
   assert.match(
-    source,
+    styles,
     /\.diagnostic-feed\s*\{[^}]*max-height:\s*40vh/,
     '日志台必须有界高度（约 40vh）',
   );
   assert.match(
-    source,
+    styles,
     /\.diagnostic-feed\s*\{[^}]*overflow-y:\s*auto/,
     '日志台必须在容器内滚动',
   );
   assert.match(
-    source,
+    styles,
     /\.diagnostic-feed\s*\{[^}]*font-family:\s*ui-monospace/,
     '日志行必须使用系统等宽字体栈',
   );
   assert.match(
-    source,
+    styles,
     /\.diag-seq\s*\{[^}]*font-variant-numeric:\s*tabular-nums/,
     '序号必须用等宽数字对齐',
   );
 });
 
 test('模板契约：说明性小字归位 .panel-note，剩余 p.muted 均在受控清单内', () => {
-  const view = fs.readFileSync(path.join(__dirname, '../src/app/MainView.vue'), 'utf8');
-  const start = view.indexOf('<template>');
-  const end = view.lastIndexOf('</template>');
-  const template = view.slice(start, end);
+  // V2-1 组件化后，说明字的模板分属主视图、外壳与各页面组件；审计按合并模板进行，
+  // 受控清单仍是全部允许存在的 p.muted，出现新的裸 p.muted 一样会失败。
+  const viewTemplate = (rel) => {
+    const source = fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
+    const start = source.indexOf('<template>');
+    const end = source.lastIndexOf('</template>');
+    assert.ok(start >= 0 && end > start, `${rel} must keep a top-level template block`);
+    return source.slice(start, end);
+  };
+  const view = fs.readFileSync(path.join(__dirname, '../src/app/main-view.css'), 'utf8');
+  const template = [
+    'src/app/MainView.vue',
+    'src/app/pages/ChatPage.vue',
+    'src/app/pages/AppearancePage.vue',
+    'src/app/pages/MemoryPage.vue',
+    'src/app/pages/MotionPage.vue',
+    'src/app/pages/AbilityPage.vue',
+    'src/app/pages/ProfilePage.vue',
+    'src/app/pages/LibraryPage.vue',
+    'src/app/pages/SettingsPresetsPage.vue',
+    'src/app/pages/SettingsGeneralPage.vue',
+    'src/app/pages/SettingsPrivacyPage.vue',
+    'src/app/pages/SettingsHotkeysPage.vue',
+    'src/app/pages/StudioPage.vue',
+    'src/app/pages/DiagnosticsPage.vue',
+    'src/app/shell/CompanionRail.vue',
+    'src/app/shell/ContextSidebar.vue',
+    'src/app/shell/TopBar.vue',
+    'src/app/shell/CommandPalette.vue',
+  ].map(viewTemplate).join('\n');
 
   // .panel-note 样式契约：11px 说明字、1.8 行高、去浏览器默认 p 边距。
   assert.match(view, /\.panel-note\s*\{[^}]*margin:\s*0/, '.panel-note 必须去掉默认外边距');
@@ -641,58 +668,110 @@ test('模板契约：说明性小字归位 .panel-note，剩余 p.muted 均在�
     '<p class="muted">初始化聊天状态与事件监听。',
     // 失败态错误正文：完整错误信息需要正文可读性。
     '<p class="muted">{{ fatalMessage }}',
-    // 伙伴卡编号注释：.buddy-detail-note 已收口（10px、margin 8px 0 0）。
-    '<p class="muted buddy-detail-note">实例身份由受信服务签发，仅供确认当前资料；界面操作不依赖这些编号。',
-    // 撤权后替代面板的状态占位行。
+    // 撤权后替代素材面板的状态占位行。
     '<p v-else class="muted">授权已撤回，素材面板不可用。',
     // 面板未开的页面占位：.panel-closed-hint 已有 margin 0，属状态占位。
     '<p v-else class="muted panel-closed-hint">记忆面板尚未打开；从侧栏重新进入「记忆」即可恢复。',
-    '<p v-else class="muted panel-closed-hint">模型设置面板尚未打开；从侧栏重新进入「模型设置」即可恢复。',
     '<p v-else class="muted panel-closed-hint">运行诊断面板尚未打开；从侧栏重新进入「运行诊断」即可恢复。',
-    // 预设列表元数据行：容器 .preset-text p 已收口（11px、margin 3px 0 0）。
-    '<p class="muted">{{ preset.provider }} · {{ preset.model }}',
-    '<p class="muted endpoint">{{ preset.endpoint }}',
     // 诊断页脚注：容器 .diagnostics-foot p 已收口（11px、margin 0）。
     '<p class="muted">可使用侧栏「退出应用」结束本次使用，或「撤回授权」清空当前展示与草稿；撤权后不能在此重新授权。',
   ];
   assert.deepEqual([...remaining].sort(), [...controlled].sort());
 });
 
-test('视觉对齐契约：宽屏断点与会话栏参数、表单焦点环', () => {
-  const view = fs.readFileSync(path.join(__dirname, '../src/app/MainView.vue'), 'utf8');
-  assert.ok(view.includes('@media (min-width: 1400px)'), '必须提供 ≥1400px 宽屏断点');
+test('模板契约：五个作用域十五个页面、当前页状态与常驻撤权入口', () => {
+  // V2-1 后：十五个页面容器在各自页面组件里（资源库三区在一个组件内按分支渲染），
+  // 导航按钮与撤权入口在上下文侧栏，左轨承载伙伴切换与作用域入口。
+  const viewTemplate = (rel) => {
+    const source = fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
+    const start = source.indexOf('<template>');
+    const end = source.lastIndexOf('</template>');
+    assert.ok(start >= 0 && end > start, `${rel} must keep a top-level template block`);
+    return source.slice(start, end);
+  };
+  const pageTemplates = {
+    chat: viewTemplate('src/app/pages/ChatPage.vue'),
+    memory: viewTemplate('src/app/pages/MemoryPage.vue'),
+    appearance: viewTemplate('src/app/pages/AppearancePage.vue'),
+    motion: viewTemplate('src/app/pages/MotionPage.vue'),
+    ability: viewTemplate('src/app/pages/AbilityPage.vue'),
+    profile: viewTemplate('src/app/pages/ProfilePage.vue'),
+    library: viewTemplate('src/app/pages/LibraryPage.vue'),
+    presets: viewTemplate('src/app/pages/SettingsPresetsPage.vue'),
+    general: viewTemplate('src/app/pages/SettingsGeneralPage.vue'),
+    privacy: viewTemplate('src/app/pages/SettingsPrivacyPage.vue'),
+    hotkeys: viewTemplate('src/app/pages/SettingsHotkeysPage.vue'),
+    studio: viewTemplate('src/app/pages/StudioPage.vue'),
+    diagnostics: viewTemplate('src/app/pages/DiagnosticsPage.vue'),
+  };
+  const sidebar = viewTemplate('src/app/shell/ContextSidebar.vue');
+  const rail = viewTemplate('src/app/shell/CompanionRail.vue');
+  const topbar = viewTemplate('src/app/shell/TopBar.vue');
+  const expectedViews = {
+    chat: 'chat', memory: 'memory', appearance: 'appearance', motion: 'motion',
+    ability: 'ability', profile: 'profile', presets: 'presets', general: 'general',
+    privacy: 'privacy', hotkeys: 'hotkeys', studio: 'studio', diagnostics: 'diagnostics',
+  };
+  for (const [page, template] of Object.entries(pageTemplates)) {
+    // 资源库组件内三个分区单独校验（见下），不参与单页视图断言。
+    if (page === 'library') continue;
+    const view = expectedViews[page];
+    assert.ok(
+      template.includes(`data-page-view="${view}"`),
+      `missing data-page-view for ${page}`,
+    );
+    assert.ok(
+      template.includes(`:hidden="activePage !== '${view}'"`),
+      `page ${page} must toggle visibility with the committed page state`,
+    );
+  }
+  // 资源库三个分区在同一组件内按 section 分支渲染，各自携带 data-page-view。
+  for (const section of ['kb', 'skill', 'tool']) {
+    assert.ok(
+      pageTemplates.library.includes(`data-page-view="${section}"`),
+      `library component must render data-page-view for ${section}`,
+    );
+    assert.ok(
+      pageTemplates.library.includes(`:hidden="activePage !== '${section}'"`),
+      `library section ${section} must toggle visibility with the committed page state`,
+    );
+  }
+  assert.ok(sidebar.includes(':data-page="page"'), 'nav buttons must carry data-page');
+  assert.ok(sidebar.includes(`:aria-current="activePage === page ? 'page' : undefined"`),
+    'nav buttons must expose aria-current');
+  assert.ok(sidebar.includes('SCOPE_PAGES[activeScope]'), 'sidebar must render the active scope pages');
+  assert.ok(pageTemplates.chat.includes('aria-labelledby="page-chat-title"'), 'pages need accessible names');
+  const aside = sidebar.slice(sidebar.indexOf('<aside'), sidebar.indexOf('</aside>'));
+  assert.ok(aside.includes('data-testid="revoke-authorization"'), '撤权入口必须在始终可见的侧栏');
+  assert.ok(aside.includes('@click="requestRevoke"'), '全局按钮必须进入正式撤权确认链');
+  // 左轨：伙伴切换、新建入口与四个作用域入口（作用域清单在脚本段，按钮以 :data-scope 绑定渲染）。
+  assert.ok(rail.includes("@click=\"emit('switchBuddy', buddy.id)\""), 'rail buddy buttons must switch buddies');
+  assert.ok(rail.includes('data-testid="rail-create-buddy"'), 'rail must expose the create-buddy entry');
+  assert.ok(rail.includes(':data-scope="scope.id"'), 'rail scope buttons must carry data-scope');
+  const railSource = fs.readFileSync(path.join(__dirname, '../src/app/shell/CompanionRail.vue'), 'utf8');
+  for (const scope of ['library', 'studio', 'settings', 'diag']) {
+    assert.ok(
+      railSource.includes(`{ id: '${scope}'`),
+      `rail must expose the ${scope} scope entry`,
+    );
+  }
+  // 顶栏：页面标题、外传状态胶囊、命令面板入口与窗口按钮。
+  assert.ok(topbar.includes('data-testid="trust-chip"'), 'topbar must expose the external-transmission chip');
+  assert.ok(topbar.includes('data-testid="open-palette"'), 'topbar must expose the command palette entry');
+  assert.ok(topbar.includes('data-testid="quit-application"'), 'topbar must expose the quit entry');
+});
+
+test('视觉对齐契约：宽屏断点与上下文侧栏参数、表单焦点环', () => {
+  const styles = fs.readFileSync(path.join(__dirname, '../src/app/main-view.css'), 'utf8');
+  assert.ok(styles.includes('@media (min-width: 1400px)'), '必须提供 ≥1400px 宽屏断点');
+  // 页内会话栏已按 v2 预览移入上下文侧栏；宽屏加宽断言等价迁移到侧栏列。
   assert.ok(
-    view.includes('grid-template-columns: 225px minmax(0, 1fr)'),
-    '宽屏下聊天会话栏应为 225px',
+    styles.includes('grid-template-columns: 64px 264px minmax(0, 1fr)'),
+    '宽屏下上下文侧栏（会话列表所在列）应加宽到 264px',
   );
-  assert.ok(view.includes('padding-right: 50px'), '宽屏下内容边距按样稿加宽');
+  assert.ok(styles.includes('padding-right: 50px'), '宽屏下内容边距按样稿加宽');
 
   const base = fs.readFileSync(path.join(__dirname, '../src/styles/base.css'), 'utf8');
   assert.match(base, /input:focus-visible/, '焦点环必须覆盖 input');
   assert.match(base, /select:focus-visible/, '焦点环必须覆盖 select');
-});
-
-test('模板契约：六个页面、当前页状态与独立于面板的全局撤权入口', () => {
-  const source = fs.readFileSync(path.join(__dirname, '../src/app/MainView.vue'), 'utf8');
-  const start = source.indexOf('<template>');
-  const end = source.lastIndexOf('</template>');
-  assert.ok(start >= 0 && end > start, 'MainView must keep a top-level template block');
-  const template = source.slice(start, end);
-  for (const page of ['chat', 'buddies', 'appearance', 'memory', 'model', 'diagnostics']) {
-    assert.ok(
-      template.includes(`data-page-view="${page}"`),
-      `missing data-page-view for ${page}`,
-    );
-    assert.ok(
-      template.includes(`:hidden="activePage !== '${page}'"`),
-      `page ${page} must toggle visibility with the committed page state`,
-    );
-  }
-  assert.ok(template.includes(':data-page="page"'), 'nav buttons must carry data-page');
-  assert.ok(template.includes(`:aria-current="activePage === page ? 'page' : undefined"`),
-    'nav buttons must expose aria-current');
-  assert.ok(template.includes('aria-labelledby="page-chat-title"'), 'pages need accessible names');
-  const sidebar = template.slice(template.indexOf('<aside class="sidebar"'), template.indexOf('</aside>'));
-  assert.ok(sidebar.includes('data-testid="revoke-authorization"'), '撤权入口必须在始终可见的侧栏');
-  assert.ok(sidebar.includes('@click="requestRevoke"'), '全局按钮必须进入正式撤权确认链');
 });

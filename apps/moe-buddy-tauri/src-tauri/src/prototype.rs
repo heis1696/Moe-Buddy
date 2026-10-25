@@ -7,10 +7,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::contract::{
-    BuddyView, ChatDraftDiscardView, ChatDraftSessionView, ChatDraftView, CloseIntent,
-    DiagnosticView, DispatchResult, Failure, FrameSnapshot, ManagementDraftKind,
-    ManagementDraftView, ManagementExitView, MemoryView, ModelSettingsView, PresetView,
-    SessionView, Snapshot,
+    BubbleChatView, BubbleSnapshotResult, BubbleSnapshotView, BuddyView, ChatDraftDiscardView,
+    ChatDraftSessionView, ChatDraftView, CloseIntent, DiagnosticView, DispatchResult, Failure,
+    FrameSnapshot, ManagementDraftKind, ManagementDraftView, ManagementExitView, MemoryView,
+    MenuSnapshotResult, MenuSnapshotView, ModelSettingsView, PresetView, SessionView, Snapshot,
+    SnapshotEnvelope,
 };
 use moe_agent_runtime::animation::{
     AnimationAction, AnimationClip, AnimationDefinition, AnimationNode, AnimationSpec, Animator,
@@ -35,6 +36,17 @@ const MAX_MANAGEMENT_DRAFT_VERSION: u64 = 9_007_199_254_740_991;
 const MAX_PRESENTATION_SEQUENCE: u64 = 9_007_199_254_740_991;
 const RETENTION_MAINTENANCE_INTERVAL: Duration = Duration::from_secs(30);
 const TRAY_ID: &str = "moe-buddy-tray";
+/// 气泡窗只展示当前会话最近 3 条消息；完整历史经 show_main(chat) 进入主窗。
+const BUBBLE_RECENT_MESSAGES: usize = 3;
+/// 浮窗打开事件；只由宿主发往对应窗口，携带初始参数，不带业务正文。
+const BUBBLE_SNAPSHOT_EVENT: &str = "prototype://snapshot-bubble";
+const MENU_SNAPSHOT_EVENT: &str = "prototype://snapshot-menu";
+const BUBBLE_OPEN_EVENT: &str = "prototype://bubble";
+const MENU_OPEN_EVENT: &str = "prototype://menu";
+/// 宿主定向发给主窗的导航事件；主窗收到后走自己的 Hide/Open 回执流程切页。
+const MAIN_NAVIGATE_EVENT: &str = "prototype://navigate";
+/// 气泡打开时通知主窗：正停在对话页的主窗先 flush 本地草稿，再由气泡读快照。
+const BUBBLE_OPENING_EVENT: &str = "prototype://bubble-opening";
 /// 退出待处理时，先把已经受理的普通命令与关闭命令处理掉，避免越过刚排队的草稿。
 const MAX_DRAIN_PER_TURN: usize = QUEUE_CAPACITY + CLOSE_QUEUE_CAPACITY;
 
@@ -182,7 +194,13 @@ impl RequiredNullableString {
 }
 
 enum Request {
-    Dispatch(ChatCommand, BuddyContext, mpsc::SyncSender<DispatchResult>),
+    Dispatch {
+        command: ChatCommand,
+        context: BuddyContext,
+        /// Tauri 可信调用上下文给出的窗口标签；bubble 派发前置据此执行。
+        source: &'static str,
+        reply: mpsc::SyncSender<DispatchResult>,
+    },
     HitMask {
         width: u16,
         height: u16,
@@ -213,6 +231,11 @@ enum Request {
         label: &'static str,
         visible: bool,
         context: Option<BuddyContext>,
+        reply: mpsc::SyncSender<Result<(), String>>,
+    },
+    /// 气泡打开前置：与气泡派发同一最小前置（不显示、不聚焦主窗），仅确保
+    /// 聊天业务面板已恢复，让受限快照携带当前会话的历史投影。
+    PrepareChatPanel {
         reply: mpsc::SyncSender<Result<(), String>>,
     },
 }
@@ -888,16 +911,42 @@ impl HostPort for TauriPort {
     }
 
     fn emit_snapshot(&mut self, snapshot: &Snapshot) -> Result<(), String> {
-        self.handle
-            .emit_to(
-                "main",
-                "prototype://snapshot",
-                DispatchResult {
-                    snapshot: Some(snapshot.clone()),
-                    error: None,
-                },
-            )
-            .map_err(|_| "snapshot event delivery failed".to_owned())
+        // 主窗拿完整快照；bubble/menu 只收宿主过滤后的受限视图（返回前完成过滤，
+        // 事件负载不含记忆、诊断、会话目录正文或模型配置）。Tauri 2 的 window.emit
+        // 是广播、且前端 listen 默认 target 为 Any：三个窗口各用独立事件名，
+        // 窄视图既不定向泄漏也不被其他窗口的监听器误收。
+        let mut first_error: Option<String> = None;
+        if let Err(error) = self.handle.emit_to(
+            "main",
+            "prototype://snapshot",
+            DispatchResult {
+                snapshot: Some(snapshot.clone()),
+                error: None,
+            },
+        ) {
+            first_error = Some(error.to_string());
+        }
+        if let Err(error) = self.handle.emit_to(
+            "bubble",
+            BUBBLE_SNAPSHOT_EVENT,
+            BubbleSnapshotResult {
+                snapshot: Some(bubble_view(snapshot)),
+                error: None,
+            },
+        ) {
+            eprintln!("moe-buddy-tauri: bubble snapshot event failed: {error}");
+        }
+        if let Err(error) = self.handle.emit_to(
+            "menu",
+            MENU_SNAPSHOT_EVENT,
+            MenuSnapshotResult {
+                snapshot: Some(menu_view(snapshot)),
+                error: None,
+            },
+        ) {
+            eprintln!("moe-buddy-tauri: menu snapshot event failed: {error}");
+        }
+        first_error.map_or(Ok(()), Err)
     }
 
     fn emit_frame(&mut self, frame: FrameSnapshot) -> Result<(), String> {
@@ -912,7 +961,9 @@ impl HostPort for TauriPort {
     }
 
     fn emit_material(&mut self, state: MaterialState) -> Result<(), String> {
-        for label in ["main", "pet"] {
+        // menu 只消费播放元数据（动作列表与当前状态）；主窗 MaterialPanel
+        // 据同一事件同步，菜单发起的 play 不会留下无回执的在途态。
+        for label in ["main", "pet", "menu"] {
             if let Some(window) = self.handle.get_webview_window(label) {
                 window
                     .emit("prototype://material", state.clone())
@@ -1854,6 +1905,7 @@ impl<P: HostPort> HostWorker<P> {
         &mut self,
         command: ChatCommand,
         context: BuddyContext,
+        source: &'static str,
         now_ms: u64,
     ) -> DispatchResult {
         let restricted_unknown_revoke = matches!(&command, ChatCommand::Revoke)
@@ -1879,6 +1931,25 @@ impl<P: HostPort> HostWorker<P> {
                 snapshot: Some(self.latest_snapshot()),
                 error: Some(error),
             };
+        }
+        // 气泡派发最小前置：关闭主窗走 Close(Chat)，聊天面板可能已销毁。派发前
+        // 在同一次调用内重建聊天面板（不显示、不聚焦主窗），再交给既有 guarded
+        // 命令；重建只恢复业务面板，不改活动会话、不重置草稿修订、不触发关闭确认。
+        // 有关闭或退出确认挂起时，气泡派发直接拒绝。
+        if source == "bubble" {
+            if let Some(reason) = self.bubble_entry_blocked() {
+                return self.command_failure("close_confirmation_pending", reason);
+            }
+            let current = match self.app_snapshot() {
+                Ok(snapshot) => snapshot,
+                Err(message) => return self.command_failure("buddy_storage_unknown", &message),
+            };
+            if !current.revoked && chat_visibility(&current) != PanelVisibility::Visible {
+                let opened = self.apply_business(Action::Open(PanelKind::Chat), now_ms);
+                if opened.error.is_some() {
+                    return opened;
+                }
+            }
         }
         if matches!(
             &command,
@@ -3697,9 +3768,14 @@ impl<P: HostPort> HostWorker<P> {
 
     fn handle(&mut self, request: Request) {
         match request {
-            Request::Dispatch(command, context, reply) => {
+            Request::Dispatch {
+                command,
+                context,
+                source,
+                reply,
+            } => {
                 let previous_context = self.active_context().ok();
-                let result = self.dispatch_command(command, context, self.now_ms());
+                let result = self.dispatch_command(command, context, source, self.now_ms());
                 if previous_context != self.active_context().ok()
                     || self.material_lifecycle_failure().is_some()
                 {
@@ -3774,6 +3850,10 @@ impl<P: HostPort> HostWorker<P> {
                 let result = self.accept_management_draft_state(version, dirty, kind, context);
                 let _ = reply.send(result);
             }
+            Request::PrepareChatPanel { reply } => {
+                let outcome = self.prepare_chat_panel(self.now_ms());
+                let _ = reply.send(outcome);
+            }
             Request::SetVisibility {
                 label,
                 visible,
@@ -3785,10 +3865,12 @@ impl<P: HostPort> HostWorker<P> {
                         || self.set_visibility(label, visible, self.now_ms()),
                         |error| Err(error.message),
                     ),
-                    None if label == "main" && visible => self
-                        .port
-                        .show("main")
-                        .and_then(|()| self.restore_and_focus_main()),
+                    // 无伙伴上下文的显示请求（宠物窗/浮窗的 show_chat、宿主代开
+                    // 主窗）也走完整业务路径：必要时重建聊天面板，保证主窗展示
+                    // 与业务面板状态一致；不显示、不聚焦之外的副作用不发生。
+                    None if label == "main" && visible => {
+                        self.set_visibility("main", true, self.now_ms())
+                    }
                     None if label == "pet" => self.change_window("pet", visible),
                     None => Err("presentation-only window request is not allowed".into()),
                 };
@@ -3825,6 +3907,39 @@ impl<P: HostPort> HostWorker<P> {
         if let Err(error) = self.port.emit_material(state) {
             eprintln!("moe-buddy-tauri: material state event failed: {error}");
         }
+    }
+
+    /// 气泡打开前置：确认未挂起时恢复聊天业务面板（不显示、不聚焦主窗），
+    /// 让气泡打开即可读到当前会话的历史投影；确认挂起时保持原样，气泡以
+    /// closeConfirmation 呈现禁用态。
+    fn prepare_chat_panel(&mut self, now_ms: u64) -> Result<(), String> {
+        if self.bubble_entry_blocked().is_some() {
+            return Ok(());
+        }
+        let current = self.app_snapshot()?;
+        if !current.revoked && chat_visibility(&current) != PanelVisibility::Visible {
+            let opened = self.apply_business(Action::Open(PanelKind::Chat), now_ms);
+            if let Some(error) = opened.error {
+                return Err(error.message);
+            }
+        }
+        Ok(())
+    }
+
+    /// 气泡派发的挂起确认栅栏：任何关闭/退出确认未收口时拒绝气泡发送，
+    /// 不让重建面板或草稿写入与确认流程互相踩踏。
+    fn bubble_entry_blocked(&self) -> Option<&'static str> {
+        let snapshot = self.latest_snapshot();
+        if self.pending_exit.is_some() {
+            return Some("关闭或退出确认尚未处理，气泡发送已拒绝");
+        }
+        if snapshot.close_confirmation {
+            return Some("聊天关闭确认尚未处理，气泡发送已拒绝");
+        }
+        if snapshot.management_exit.is_some() {
+            return Some("退出确认尚未处理，气泡发送已拒绝");
+        }
+        None
     }
 
     fn material_lifecycle_failure(&self) -> Option<Failure> {
@@ -4769,38 +4884,45 @@ fn handle_close_with_exit_mailbox<P: HostPort>(
 async fn prototype_snapshot(
     window: tauri::WebviewWindow,
     state: State<'_, HostState>,
-) -> Result<DispatchResult, String> {
-    if !dispatch_source_allowed(window.label()) {
-        return Ok(snapshot_response(
-            window.label(),
-            state
-                .latest
-                .lock()
-                .expect("snapshot mutex poisoned")
-                .clone(),
-        ));
+) -> Result<SnapshotEnvelope, String> {
+    // 标签取自可信调用上下文；视图收窄必须在宿主返回数据前完成。
+    let label = window.label();
+    if !snapshot_view_allowed(label) {
+        return Ok(SnapshotEnvelope::Main(Box::new(DispatchResult {
+            snapshot: None,
+            error: Some(failure(
+                "command_source",
+                "snapshot is not available to this window",
+            )),
+        })));
+    }
+    if label != "main" {
+        // bubble/menu 只读最近发布的权威快照，不触发主窗的管理稿同步副作用。
+        let snapshot = state
+            .latest
+            .lock()
+            .expect("snapshot mutex poisoned")
+            .clone();
+        return Ok(match label {
+            "bubble" => SnapshotEnvelope::Bubble(BubbleSnapshotResult {
+                snapshot: Some(bubble_view(&snapshot)),
+                error: None,
+            }),
+            _ => SnapshotEnvelope::Menu(MenuSnapshotResult {
+                snapshot: Some(menu_view(&snapshot)),
+                error: None,
+            }),
+        });
     }
     let (reply, receive) = mpsc::sync_channel(1);
     if state.sender.try_send(Request::Snapshot(reply)).is_err() {
-        return Ok(DispatchResult {
+        return Ok(SnapshotEnvelope::Main(Box::new(DispatchResult {
             snapshot: None,
             error: Some(failure("queue_full", "host command queue is full")),
-        });
+        })));
     }
-    Ok(await_dispatch(receive).await)
-}
-
-fn snapshot_response(label: &str, snapshot: Snapshot) -> DispatchResult {
-    if !dispatch_source_allowed(label) {
-        return DispatchResult {
-            snapshot: None,
-            error: Some(failure("command_source", "snapshot is main-window only")),
-        };
-    }
-    DispatchResult {
-        snapshot: Some(snapshot),
-        error: None,
-    }
+    let result = await_dispatch(receive).await;
+    Ok(SnapshotEnvelope::Main(Box::new(result)))
 }
 
 async fn await_dispatch(receive: mpsc::Receiver<DispatchResult>) -> DispatchResult {
@@ -4822,22 +4944,34 @@ async fn prototype_dispatch(
     context: BuddyContext,
     window: tauri::WebviewWindow,
     state: State<'_, HostState>,
-) -> Result<DispatchResult, String> {
-    if !dispatch_source_allowed(window.label()) {
-        return Ok(DispatchResult {
+) -> Result<SnapshotEnvelope, String> {
+    // 标签取自 Tauri 可信调用上下文；按「标签×子命令」矩阵默认拒绝，
+    // 不接受载荷自报身份。菜单没有任何业务派发命令。
+    let label = window.label();
+    if !dispatch_allowed(label, &command) {
+        return Ok(SnapshotEnvelope::Main(Box::new(DispatchResult {
             snapshot: None,
             error: Some(failure(
                 "command_source",
-                "chat commands are main-window only",
+                "this window cannot dispatch this command",
             )),
-        });
+        })));
     }
     if command_over_budget(&command) {
-        return Ok(DispatchResult {
+        return Ok(SnapshotEnvelope::Main(Box::new(DispatchResult {
             snapshot: None,
             error: Some(failure("input_budget", "command exceeds the byte budget")),
-        });
+        })));
     }
+    let Some(source) = window_source(label) else {
+        return Ok(SnapshotEnvelope::Main(Box::new(DispatchResult {
+            snapshot: None,
+            error: Some(failure(
+                "command_source",
+                "this window cannot dispatch this command",
+            )),
+        })));
+    };
     let (reply, receive) = mpsc::sync_channel(1);
     let queued = match command {
         ChatCommand::CloseChat => state
@@ -4876,16 +5010,30 @@ async fn prototype_dispatch(
             .is_ok(),
         command => state
             .sender
-            .try_send(Request::Dispatch(command, context, reply))
+            .try_send(Request::Dispatch {
+                command,
+                context,
+                source,
+                reply,
+            })
             .is_ok(),
     };
     if !queued {
-        return Ok(DispatchResult {
+        return Ok(SnapshotEnvelope::Main(Box::new(DispatchResult {
             snapshot: None,
             error: Some(failure("queue_full", "host command queue is full")),
-        });
+        })));
     }
-    Ok(await_dispatch(receive).await)
+    let result = await_dispatch(receive).await;
+    // 领队裁定：快照过滤在宿主返回数据前完成。气泡派发回执也按窗口收窄，
+    // 不把完整快照（记忆/诊断/会话目录正文）带回浮窗。
+    Ok(match source {
+        "bubble" => SnapshotEnvelope::Bubble(BubbleSnapshotResult {
+            snapshot: result.snapshot.as_ref().map(bubble_view),
+            error: result.error,
+        }),
+        _ => SnapshotEnvelope::Main(Box::new(result)),
+    })
 }
 
 #[derive(Serialize)]
@@ -4904,7 +5052,7 @@ async fn prototype_management_draft_state(
     window: tauri::WebviewWindow,
     state: State<'_, HostState>,
 ) -> Result<ManagementDraftAck, String> {
-    if !dispatch_source_allowed(window.label()) {
+    if window.label() != "main" {
         return Err("management draft state is main-window only".into());
     }
     let (reply, receive) = mpsc::sync_channel(1);
@@ -4927,6 +5075,8 @@ async fn prototype_management_draft_state(
 #[tauri::command]
 async fn prototype_window(
     command: String,
+    page: Option<String>,
+    anchor: Option<MenuAnchor>,
     context: Option<BuddyContext>,
     window: tauri::WebviewWindow,
     state: State<'_, HostState>,
@@ -4934,17 +5084,21 @@ async fn prototype_window(
     if command.len() > 32 {
         return Err("unknown window command".into());
     }
+    // 标签取自 Tauri 可信调用上下文，按「标签×子命令×参数」默认拒绝。
+    let label = window.label();
+    let page = page.as_deref();
+    if !window_command_allowed(label, &command, page) {
+        return Err("command is not allowed from this window".to_owned());
+    }
     match command.as_str() {
-        command @ ("show_chat" | "hide_chat" | "show_pet" | "hide_pet")
-            if window.label() == "main" || (window.label() == "pet" && command == "show_chat") =>
-        {
-            let target = if command.ends_with("pet") {
+        "show_chat" | "hide_chat" | "show_pet" | "hide_pet" => {
+            let target: &'static str = if command.ends_with("pet") {
                 "pet"
             } else {
                 "main"
             };
             let visible = command.starts_with("show");
-            let context = if target == "main" && window.label() == "main" {
+            let context = if target == "main" && label == "main" {
                 Some(required_window_context(context)?)
             } else {
                 None
@@ -4959,12 +5113,19 @@ async fn prototype_window(
                     reply,
                 })
                 .map_err(|_| "host queue full".to_owned())?;
-            tauri::async_runtime::spawn_blocking(move || receive.recv())
-                .await
-                .map_err(|_| "host stopped".to_owned())?
-                .map_err(|_| "host stopped".to_owned())?
+            let outcome: Result<(), String> =
+                tauri::async_runtime::spawn_blocking(move || receive.recv())
+                    .await
+                    .map_err(|_| "host stopped".to_owned())?
+                    .map_err(|_| "host stopped".to_owned())?;
+            outcome?;
+            // 气泡/菜单请求显示主窗成功后收起发起浮窗，避免双编辑入口并开。
+            if visible && target == "main" && (label == "bubble" || label == "menu") {
+                hide_float_window(&window, label);
+            }
+            Ok(())
         }
-        "toggle_pause" if window.label() == "pet" || window.label() == "main" => {
+        "toggle_pause" => {
             let (reply, receive) = mpsc::sync_channel(1);
             state
                 .sender
@@ -4975,18 +5136,282 @@ async fn prototype_window(
                 .map_err(|_| "host stopped".to_owned())?
                 .map_err(|_| "host stopped".to_owned())?
         }
-        "start_dragging" if window.label() == "pet" => {
-            window.start_dragging().map_err(|e| e.to_string())
-        }
-        "quit" if window.label() == "main" => {
-            let context = required_window_context(context)?;
+        "start_dragging" if label == "pet" => window.start_dragging().map_err(|e| e.to_string()),
+        "quit" => {
+            // 菜单退出的伙伴上下文取宿主最新快照（与托盘同款），不信任 WebView 自报。
+            let context = if label == "main" {
+                Some(required_window_context(context)?)
+            } else {
+                snapshot_context(&state)
+            };
             state
                 .exit
-                .submit_with_context(ExitIntent::QuitApplication, Some(context));
+                .submit_with_context(ExitIntent::QuitApplication, context);
             Ok(())
         }
+        "close_self" if label == "bubble" || label == "menu" => {
+            hide_float_window(&window, label);
+            Ok(())
+        }
+        "show_main" if label == "bubble" || label == "menu" => {
+            // 参数只限 chat/memory/ability（矩阵已复验）；宿主显示主窗并定向发
+            // 导航事件，由主窗走自己的 Hide/Open 回执流程切页，宿主不代开面板。
+            let page = page.and_then(show_main_page).unwrap_or_default();
+            let (reply, receive) = mpsc::sync_channel(1);
+            state
+                .sender
+                .try_send(Request::SetVisibility {
+                    label: "main",
+                    visible: true,
+                    context: None,
+                    reply,
+                })
+                .map_err(|_| "host queue full".to_owned())?;
+            let outcome: Result<(), String> =
+                tauri::async_runtime::spawn_blocking(move || receive.recv())
+                    .await
+                    .map_err(|_| "host stopped".to_owned())?
+                    .map_err(|_| "host stopped".to_owned())?;
+            outcome?;
+            window
+                .app_handle()
+                .emit_to(
+                    "main",
+                    MAIN_NAVIGATE_EVENT,
+                    serde_json::json!({ "page": page }),
+                )
+                .map_err(|error| error.to_string())?;
+            hide_float_window(&window, label);
+            Ok(())
+        }
+        "open_bubble" if label == "pet" || label == "menu" => {
+            let app = window.app_handle();
+            // 气泡与菜单互斥：打开气泡前先收起菜单。
+            hide_label_window(app, "menu");
+            // 先恢复聊天业务面板（同气泡派发前置），让气泡读到当前会话历史。
+            {
+                let (reply, receive) = mpsc::sync_channel(1);
+                state
+                    .sender
+                    .try_send(Request::PrepareChatPanel { reply })
+                    .map_err(|_| "host queue full".to_owned())?;
+                tauri::async_runtime::spawn_blocking(move || receive.recv())
+                    .await
+                    .map_err(|_| "host stopped".to_owned())?
+                    .map_err(|_| "host stopped".to_owned())??;
+            }
+            position_bubble_window(app)?;
+            if let Some(target) = app.get_webview_window("bubble") {
+                target.show().map_err(|error| error.to_string())?;
+                target.set_focus().map_err(|error| error.to_string())?;
+                app.emit_to(
+                    "bubble",
+                    BUBBLE_OPEN_EVENT,
+                    serde_json::json!({ "mode": "chat" }),
+                )
+                .map_err(|error| error.to_string())?;
+            }
+            // 主窗若停在对话页，先 flush 本地草稿，再让气泡读取快照。
+            app.emit_to("main", BUBBLE_OPENING_EVENT, serde_json::json!({}))
+                .map_err(|error| error.to_string())?;
+            if label == "menu" {
+                hide_float_window(&window, label);
+            }
+            Ok(())
+        }
+        "open_menu" if label == "pet" => {
+            let app = window.app_handle();
+            // 气泡与菜单互斥：打开菜单前先收起气泡。
+            hide_label_window(app, "bubble");
+            let direction = position_menu_window(app, anchor.as_ref())?;
+            if let Some(target) = app.get_webview_window("menu") {
+                target.show().map_err(|error| error.to_string())?;
+                target.set_focus().map_err(|error| error.to_string())?;
+                app.emit_to(
+                    "menu",
+                    MENU_OPEN_EVENT,
+                    serde_json::json!({ "dir": direction }),
+                )
+                .map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        }
+        // 矩阵拒绝的分支不会再到达；兜底保持显式拒绝。
         _ => Err("command is not allowed from this window".to_owned()),
     }
+}
+
+/// 可选的右键锚点：宠物窗客户区内的 CSS 像素坐标；缺省用宠物窗右上角。
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MenuAnchor {
+    x: f64,
+    y: f64,
+}
+
+fn hide_float_window(window: &tauri::WebviewWindow, label: &str) {
+    if let Some(target) = window.app_handle().get_webview_window(label)
+        && let Err(error) = target.hide()
+    {
+        eprintln!("moe-buddy-tauri: unable to hide {label} window: {error}");
+    }
+}
+
+fn hide_label_window(app: &AppHandle, label: &str) {
+    if let Some(target) = app.get_webview_window(label)
+        && target.is_visible().unwrap_or(false)
+        && let Err(error) = target.hide()
+    {
+        eprintln!("moe-buddy-tauri: unable to hide {label} window: {error}");
+    }
+}
+
+/// 菜单退出的伙伴上下文取宿主最新快照（与托盘一致），不读 WebView 自报值。
+fn snapshot_context(state: &State<'_, HostState>) -> Option<BuddyContext> {
+    state.latest.lock().ok().map(|snapshot| BuddyContext {
+        expected_buddy_id: snapshot.active_buddy_id.clone().unwrap_or_default(),
+        expected_buddies_revision: snapshot.buddies_revision,
+    })
+}
+
+/// 气泡定位：宠物窗上方 14px 居中；顶部空间不足翻到下方；按目标显示器
+/// 工作区与 DPI 钳制，左右各留至少 10px。工作区高度不足由宿主限尺寸。
+fn position_bubble_window(app: &AppHandle) -> Result<(), String> {
+    let Some(bubble) = app.get_webview_window("bubble") else {
+        return Err("bubble window unavailable".to_owned());
+    };
+    let Some(pet) = app.get_webview_window("pet") else {
+        return Err("pet window unavailable".to_owned());
+    };
+    let scale = pet.scale_factor().map_err(|error| error.to_string())?;
+    let pet_position = pet.outer_position().map_err(|error| error.to_string())?;
+    let pet_size = pet.outer_size().map_err(|error| error.to_string())?;
+    let work = float_work_area(&pet)?;
+    let width = (330.0_f64 * scale).round() as i32;
+    let mut height = (360.0_f64 * scale).round() as i32;
+    let margin = (10.0_f64 * scale).round() as i32;
+    let gap = (14.0_f64 * scale).round() as i32;
+    let avail_height = work.height - margin * 2;
+    if avail_height <= 0 {
+        return Err("monitor work area is too small".to_owned());
+    }
+    if height > avail_height {
+        height = avail_height;
+        bubble
+            .set_size(tauri::PhysicalSize::new(
+                width.max(1) as u32,
+                height.max(1) as u32,
+            ))
+            .map_err(|error| error.to_string())?;
+    }
+    let mut x = pet_position.x + (pet_size.width as i32 - width) / 2;
+    let mut y = pet_position.y - height - gap;
+    if y < work.y + margin {
+        y = pet_position.y + pet_size.height as i32 + gap;
+    }
+    let max_y = (work.y + work.height - margin).saturating_sub(height);
+    y = y.clamp(work.y + margin, max_y);
+    let max_x = (work.x + work.width - margin).saturating_sub(width);
+    x = x.clamp(work.x + margin, max_x.max(work.x + margin));
+    bubble
+        .set_position(tauri::PhysicalPosition::new(x, y))
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+/// 菜单定位：以锚点为基准，方向每次打开时确定（首级预留两级画布宽度），
+/// 垂直钳制到工作区；工作区不足由宿主收窄画布高度，前端内部滚动。
+/// 返回传给菜单窗的展开方向（"left"/"right"）。
+fn position_menu_window(
+    app: &AppHandle,
+    anchor: Option<&MenuAnchor>,
+) -> Result<&'static str, String> {
+    let Some(menu) = app.get_webview_window("menu") else {
+        return Err("menu window unavailable".to_owned());
+    };
+    let Some(pet) = app.get_webview_window("pet") else {
+        return Err("pet window unavailable".to_owned());
+    };
+    let scale = pet.scale_factor().map_err(|error| error.to_string())?;
+    let pet_position = pet.outer_position().map_err(|error| error.to_string())?;
+    let pet_size = pet.outer_size().map_err(|error| error.to_string())?;
+    let work = float_work_area(&pet)?;
+    let margin = (10.0_f64 * scale).round() as i32;
+    let mut width = (680.0_f64 * scale).round() as i32;
+    let mut height = (560.0_f64 * scale).round() as i32;
+    let avail_height = work.height - margin * 2;
+    if avail_height <= 0 {
+        return Err("monitor work area is too small".to_owned());
+    }
+    if height > avail_height {
+        height = avail_height;
+        menu.set_size(tauri::PhysicalSize::new(
+            width.max(1) as u32,
+            height.max(1) as u32,
+        ))
+        .map_err(|error| error.to_string())?;
+    }
+    if width > work.width - margin * 2 {
+        width = (work.width - margin * 2).max(1);
+    }
+    // 键盘 Shift+F10（无锚点）以宠物窗右上角为锚点；右键用鼠标位置。
+    let (anchor_x, anchor_y) = match anchor {
+        Some(anchor) => {
+            let scale_f = scale.max(1.0);
+            let max_x = f64::from(pet_size.width.saturating_sub(1));
+            let max_y = f64::from(pet_size.height.saturating_sub(1));
+            (
+                pet_position.x + (anchor.x.clamp(0.0, max_x) * scale_f).round() as i32,
+                pet_position.y + (anchor.y.clamp(0.0, max_y) * scale_f).round() as i32,
+            )
+        }
+        None => (
+            pet_position.x + pet_size.width as i32,
+            pet_position.y + margin,
+        ),
+    };
+    let direction = if anchor_x + width > work.x + work.width - margin {
+        "left"
+    } else {
+        "right"
+    };
+    let mut x = if direction == "left" {
+        anchor_x - width
+    } else {
+        anchor_x
+    };
+    x = x.clamp(
+        work.x + margin,
+        (work.x + work.width - margin - width).max(work.x + margin),
+    );
+    let mut y = anchor_y;
+    let max_y = (work.y + work.height - margin).saturating_sub(height);
+    y = y.clamp(work.y + margin, max_y.max(work.y + margin));
+    menu.set_position(tauri::PhysicalPosition::new(x, y))
+        .map_err(|error| error.to_string())?;
+    Ok(direction)
+}
+
+/// 目标显示器工作区（物理像素）：覆盖负坐标与多屏；取宠物窗所在显示器。
+fn float_work_area(pet: &tauri::WebviewWindow) -> Result<WorkArea, String> {
+    let monitor = pet
+        .current_monitor()
+        .map_err(|error| error.to_string())?
+        .ok_or("pet monitor unavailable".to_owned())?;
+    let area = monitor.work_area();
+    Ok(WorkArea {
+        x: area.position.x,
+        y: area.position.y,
+        width: area.size.width as i32,
+        height: area.size.height as i32,
+    })
+}
+
+struct WorkArea {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
 }
 
 fn required_window_context(context: Option<BuddyContext>) -> Result<BuddyContext, String> {
@@ -5033,7 +5458,8 @@ async fn prototype_material_state(
     window: tauri::WebviewWindow,
     state: State<'_, HostState>,
 ) -> Result<MaterialState, String> {
-    if window.label() != "main" && window.label() != "pet" {
+    let label = window.label();
+    if label != "main" && label != "pet" && label != "menu" {
         return Err("material state is unavailable to this window".into());
     }
     let (reply, receive) = mpsc::sync_channel(1);
@@ -5054,8 +5480,12 @@ async fn prototype_material_command(
     window: tauri::WebviewWindow,
     state: State<'_, HostState>,
 ) -> Result<MaterialReply, String> {
-    if window.label() != "main" {
-        return Err("material commands are main-window only".into());
+    let label = window.label();
+    // 标签×子命令矩阵：main 全量；menu 只允许 play。命令经唯一 worker 队列
+    // 串行执行，与主窗素材命令之间同一时刻只有一个在途；完成后经素材事件
+    // 让主窗 MaterialPanel 同步状态，不留无回执的在途态。
+    if !material_command_allowed(label, &command) {
+        return Err("material commands are not allowed from this window".into());
     }
     if serde_json::to_vec(&command).map_or(true, |bytes| bytes.len() > MAX_COMMAND_BYTES) {
         return Err("material command exceeds the byte budget".into());
@@ -5107,8 +5537,15 @@ async fn prototype_material_pixels(
 }
 
 #[tauri::command]
-fn prototype_frame(state: State<'_, HostState>) -> FrameSnapshot {
-    state.frame.lock().expect("frame mutex poisoned").clone()
+fn prototype_frame(
+    window: tauri::WebviewWindow,
+    state: State<'_, HostState>,
+) -> Result<FrameSnapshot, String> {
+    // 帧状态只属于主窗与宠物窗的呈现链；新浮窗不得读取。
+    if window.label() != "main" && window.label() != "pet" {
+        return Err("frame state is unavailable to this window".into());
+    }
+    Ok(state.frame.lock().expect("frame mutex poisoned").clone())
 }
 
 fn failure(code: &str, message: &str) -> Failure {
@@ -5190,8 +5627,147 @@ fn validate_mask(width: u16, height: u16, alpha_len: usize) -> Result<(), String
     Ok(())
 }
 
-fn dispatch_source_allowed(label: &str) -> bool {
-    label == "main"
+/// 已注册浮窗标签到派发来源的固定映射；其余标签一律 None。
+fn window_source(label: &str) -> Option<&'static str> {
+    match label {
+        "main" => Some("main"),
+        "bubble" => Some("bubble"),
+        "menu" => Some("menu"),
+        _ => None,
+    }
+}
+
+/// `prototype_dispatch` 的「标签×子命令」矩阵：
+/// - main 保留全部既有命令；
+/// - bubble 只允许当前会话的 `set_draft`/`send`；
+/// - menu 没有任何业务派发命令（导航走 show_main、预设只读、播放走素材命令）。
+fn dispatch_allowed(label: &str, command: &ChatCommand) -> bool {
+    match label {
+        "main" => true,
+        "bubble" => matches!(
+            command,
+            ChatCommand::SetDraft { .. } | ChatCommand::Send { .. }
+        ),
+        _ => false,
+    }
+}
+
+/// `show_main` 允许的页面参数；宿主显示主窗并定向发导航事件，
+/// 由主窗走自己的 Hide/Open 回执流程切页。
+fn show_main_page(page: &str) -> Option<&'static str> {
+    match page {
+        "chat" => Some("chat"),
+        "memory" => Some("memory"),
+        "ability" => Some("ability"),
+        _ => None,
+    }
+}
+
+/// `prototype_window` 的「标签×子命令×参数」矩阵；页面参数只对 show_main 校验。
+fn window_command_allowed(label: &str, command: &str, page: Option<&str>) -> bool {
+    // 参数与子命令绑定：只有 show_main 接受页面参数，其余命令带参数即拒绝。
+    if page.is_some() && command != "show_main" {
+        return false;
+    }
+    match label {
+        "main" => matches!(
+            command,
+            "show_chat" | "hide_chat" | "show_pet" | "hide_pet" | "toggle_pause" | "quit"
+        ),
+        "pet" => matches!(
+            command,
+            "show_chat" | "toggle_pause" | "start_dragging" | "open_bubble" | "open_menu"
+        ),
+        "bubble" => {
+            matches!(command, "show_chat" | "close_self" | "show_main")
+                && (command != "show_main" || page.and_then(show_main_page).is_some())
+        }
+        "menu" => {
+            matches!(
+                command,
+                "show_chat"
+                    | "hide_pet"
+                    | "toggle_pause"
+                    | "quit"
+                    | "close_self"
+                    | "open_bubble"
+                    | "show_main"
+            ) && (command != "show_main" || page.and_then(show_main_page).is_some())
+        }
+        _ => false,
+    }
+}
+
+/// `prototype_material_command` 的「标签×子命令」矩阵：main 全量保留；
+/// menu 只允许 `play`，暂停/继续走既有 toggle_pause，其余只属主窗。
+fn material_command_allowed(label: &str, command: &MaterialCommand) -> bool {
+    match label {
+        "main" => true,
+        "menu" => matches!(command, MaterialCommand::Play { .. }),
+        _ => false,
+    }
+}
+
+/// `prototype_snapshot` 的按窗口收窄：main 走完整 worker 读取，
+/// bubble/menu 只拿宿主过滤后的受限视图；其余标签拒绝。
+fn snapshot_view_allowed(label: &str) -> bool {
+    matches!(label, "main" | "bubble" | "menu")
+}
+
+/// 从完整快照派生气泡受限视图；最近消息在宿主侧截取，不向前端发整段历史。
+fn bubble_view(snapshot: &Snapshot) -> BubbleSnapshotView {
+    let total_messages = snapshot.chat.messages.len();
+    BubbleSnapshotView {
+        revision: snapshot.revision,
+        mode: snapshot.mode.clone(),
+        revoked: snapshot.revoked,
+        notice: snapshot.notice.clone(),
+        active_buddy_id: snapshot.active_buddy_id.clone(),
+        buddies_revision: snapshot.buddies_revision,
+        active_session_id: snapshot.active_session_id.clone(),
+        sessions_revision: snapshot.sessions_revision,
+        active_preset: snapshot.active_preset.clone(),
+        external_transmission_allowed: snapshot.external_transmission_allowed,
+        close_confirmation: snapshot.close_confirmation,
+        chat: BubbleChatView {
+            draft: snapshot.chat.draft.clone(),
+            status: snapshot.chat.status.clone(),
+            failure: snapshot.chat.failure.clone(),
+            recent_messages: snapshot
+                .chat
+                .messages
+                .iter()
+                .rev()
+                .take(BUBBLE_RECENT_MESSAGES)
+                .rev()
+                .cloned()
+                .collect(),
+            total_messages,
+        },
+    }
+}
+
+/// 从完整快照派生菜单受限视图：状态头（伙伴名）、预设摘要与素材播放所需的
+/// 伙伴预期；主题令牌由前端共享 tokens 提供，不随快照下发。
+fn menu_view(snapshot: &Snapshot) -> MenuSnapshotView {
+    let buddy_label = snapshot.active_buddy_id.as_ref().and_then(|active| {
+        snapshot
+            .buddies
+            .iter()
+            .find(|buddy| &buddy.id == active)
+            .map(|buddy| buddy.label.clone())
+    });
+    MenuSnapshotView {
+        revision: snapshot.revision,
+        revoked: snapshot.revoked,
+        notice: snapshot.notice.clone(),
+        buddy_label,
+        active_buddy_id: snapshot.active_buddy_id.clone(),
+        buddies_revision: snapshot.buddies_revision,
+        active_preset: snapshot.active_preset.clone(),
+        external_transmission_allowed: snapshot.external_transmission_allowed,
+        close_confirmation: snapshot.close_confirmation,
+    }
 }
 
 #[derive(Default)]
@@ -5613,20 +6189,29 @@ pub fn run() -> i32 {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                if window.label() == "pet" {
-                    if let Err(error) = window.hide() {
-                        eprintln!("moe-buddy-tauri: unable to hide pet window: {error}");
+                match window.label() {
+                    // 关闭事件 = 隐藏：浮窗与宠物窗都不销毁，进程也不退出。
+                    "pet" | "bubble" | "menu" => {
+                        let label = window.label();
+                        if let Err(error) = window.hide() {
+                            eprintln!("moe-buddy-tauri: unable to hide {label} window: {error}");
+                        }
                     }
-                } else if window.label() == "main"
-                    && let Some(state) = window.app_handle().try_state::<HostState>()
-                {
-                    let context = state.latest.lock().ok().map(|snapshot| BuddyContext {
-                        expected_buddy_id: snapshot.active_buddy_id.clone().unwrap_or_default(),
-                        expected_buddies_revision: snapshot.buddies_revision,
-                    });
-                    state
-                        .exit
-                        .submit_with_context(ExitIntent::CloseChat, context);
+                    "main" => {
+                        if let Some(state) = window.app_handle().try_state::<HostState>() {
+                            let context = state.latest.lock().ok().map(|snapshot| BuddyContext {
+                                expected_buddy_id: snapshot
+                                    .active_buddy_id
+                                    .clone()
+                                    .unwrap_or_default(),
+                                expected_buddies_revision: snapshot.buddies_revision,
+                            });
+                            state
+                                .exit
+                                .submit_with_context(ExitIntent::CloseChat, context);
+                        }
+                    }
+                    _ => {}
                 }
             }
         });
@@ -6814,11 +7399,12 @@ mod tests {
         assert!(current.buddies_revision > stale_context.expected_buddies_revision);
 
         let (reply, receive) = mpsc::sync_channel(1);
-        host.worker.handle(Request::Dispatch(
-            ChatCommand::RefreshMemories,
-            stale_context.clone(),
+        host.worker.handle(Request::Dispatch {
+            command: ChatCommand::RefreshMemories,
+            context: stale_context.clone(),
+            source: "main",
             reply,
-        ));
+        });
         assert_eq!(
             receive.recv().unwrap().error.unwrap().code,
             "buddy_context_stale"
@@ -7602,6 +8188,16 @@ mod tests {
             self.state.lock().unwrap().effects.last().cloned()
         }
 
+        fn material_event_count(&self) -> usize {
+            self.state
+                .lock()
+                .unwrap()
+                .effects
+                .iter()
+                .filter(|effect| effect.starts_with("material:"))
+                .count()
+        }
+
         fn errors(&self) -> Vec<String> {
             self.state.lock().unwrap().errors.clone()
         }
@@ -7616,6 +8212,11 @@ mod tests {
     }
 
     impl HostPort for RecordingPort {
+        fn emit_material(&mut self, state: MaterialState) -> Result<(), String> {
+            self.record(format!("material:{}", state.status));
+            Ok(())
+        }
+
         fn show(&mut self, label: &str) -> Result<(), String> {
             let mut state = self.state.lock().unwrap();
             if state.fail_show {
@@ -7816,8 +8417,25 @@ mod tests {
             let (reply, receive) = mpsc::sync_channel(1);
             let context = self.worker.active_context().unwrap();
             // 经生产请求入口进入协调器，而不是直接调用 ChatApplication。
-            self.worker
-                .handle(Request::Dispatch(command, context, reply));
+            self.worker.handle(Request::Dispatch {
+                command,
+                context,
+                source: "main",
+                reply,
+            });
+            receive.recv().expect("dispatch reply")
+        }
+
+        /// 以气泡来源派发：触发宿主的气泡最小前置（挂起确认拒绝与面板重建）。
+        fn dispatch_from_bubble(&mut self, command: ChatCommand) -> DispatchResult {
+            let (reply, receive) = mpsc::sync_channel(1);
+            let context = self.worker.active_context().unwrap();
+            self.worker.handle(Request::Dispatch {
+                command,
+                context,
+                source: "bubble",
+                reply,
+            });
             receive.recv().expect("dispatch reply")
         }
 
@@ -8147,8 +8765,8 @@ mod tests {
 
     #[test]
     fn command_budget_and_queue_are_bounded() {
-        assert!(dispatch_source_allowed("main"));
-        assert!(!dispatch_source_allowed("pet"));
+        assert!(dispatch_allowed("main", &ChatCommand::Revoke));
+        assert!(!dispatch_allowed("pet", &ChatCommand::Revoke));
         assert!(!command_over_budget(&guarded_draft(&empty_snapshot(), "x")));
         assert!(command_over_budget(&guarded_draft(
             &empty_snapshot(),
@@ -8164,14 +8782,25 @@ mod tests {
 
     #[test]
     fn rejected_snapshot_has_no_data_and_uses_the_standard_envelope() {
-        let actual = snapshot_response("pet", project(&chat_app()));
-        let json = serde_json::to_value(actual).unwrap();
+        // 未注册标签：只返回安全来源拒绝，不附任何快照数据。
+        let rejected = SnapshotEnvelope::Main(Box::new(DispatchResult {
+            snapshot: None,
+            error: Some(failure(
+                "command_source",
+                "snapshot is not available to this window",
+            )),
+        }));
+        let json = serde_json::to_value(rejected).unwrap();
         assert!(json["snapshot"].is_null());
         assert_eq!(json["error"]["code"], "command_source");
         assert!(json.get("revision").is_none());
 
-        let accepted = snapshot_response("main", project(&chat_app()));
-        let json = serde_json::to_value(accepted).unwrap();
+        let accepted = project(&chat_app());
+        let json = serde_json::to_value(SnapshotEnvelope::Main(Box::new(DispatchResult {
+            snapshot: Some(accepted.clone()),
+            error: None,
+        })))
+        .unwrap();
         assert!(json["snapshot"].is_object());
         assert_eq!(json["snapshot"]["activeSessionId"], "session-1");
         assert_eq!(json["snapshot"]["sessionsRevision"], 1);
@@ -8436,15 +9065,16 @@ mod tests {
         let current = host.snapshot();
         let context = host.worker.active_context().unwrap();
         sender
-            .try_send(Request::Dispatch(
-                ChatCommand::SetDraft {
+            .try_send(Request::Dispatch {
+                command: ChatCommand::SetDraft {
                     text: String::from("accepted edit after prompt"),
                     expected_session_id: current.active_session_id.unwrap(),
                     expected_sessions_revision: current.sessions_revision,
                 },
-                context.clone(),
-                edit_reply,
-            ))
+                context: context.clone(),
+                source: "main",
+                reply: edit_reply,
+            })
             .unwrap();
         let (confirmation, confirm_result) = mpsc::sync_channel(1);
         handle_close_with_exit_mailbox(
@@ -8930,11 +9560,12 @@ mod tests {
             let (reply, receive) = mpsc::sync_channel(1);
             replies.push(receive);
             sender
-                .try_send(Request::Dispatch(
-                    guarded_draft(&host.snapshot(), format!("queued-draft-{index}")),
-                    context.clone(),
+                .try_send(Request::Dispatch {
+                    command: guarded_draft(&host.snapshot(), format!("queued-draft-{index}")),
+                    context: context.clone(),
+                    source: "main",
                     reply,
-                ))
+                })
                 .expect("fill queue");
         }
         let (probe, _probe_receive) = mpsc::sync_channel(1);
@@ -8983,11 +9614,12 @@ mod tests {
         let (edited, edit_result) = mpsc::sync_channel(1);
         let context = host.worker.active_context().unwrap();
         sender
-            .send(Request::Dispatch(
-                guarded_draft(&host.snapshot(), "new accepted synthetic draft"),
-                context.clone(),
-                edited,
-            ))
+            .send(Request::Dispatch {
+                command: guarded_draft(&host.snapshot(), "new accepted synthetic draft"),
+                context: context.clone(),
+                source: "main",
+                reply: edited,
+            })
             .unwrap();
         let (reply, result) = mpsc::sync_channel(1);
         handle_close_with_exit_mailbox(
@@ -9106,11 +9738,12 @@ mod tests {
         let (draft_reply, draft_receive) = mpsc::sync_channel(1);
         let context = host.worker.active_context().unwrap();
         sender
-            .try_send(Request::Dispatch(
-                guarded_draft(&host.snapshot(), "barrier"),
+            .try_send(Request::Dispatch {
+                command: guarded_draft(&host.snapshot(), "barrier"),
                 context,
-                draft_reply,
-            ))
+                source: "main",
+                reply: draft_reply,
+            })
             .unwrap();
         let (snapshot_reply, snapshot_receive) = mpsc::sync_channel(1);
         sender.try_send(Request::Snapshot(snapshot_reply)).unwrap();
@@ -9401,11 +10034,12 @@ mod tests {
         let (draft_reply, draft_result) = mpsc::sync_channel(1);
         let current = latest.lock().unwrap().clone();
         sender
-            .try_send(Request::Dispatch(
-                guarded_draft(&current, "accepted before confirmation"),
-                context.clone(),
-                draft_reply,
-            ))
+            .try_send(Request::Dispatch {
+                command: guarded_draft(&current, "accepted before confirmation"),
+                context: context.clone(),
+                source: "main",
+                reply: draft_reply,
+            })
             .unwrap();
         for _ in 1..QUEUE_CAPACITY {
             let (reply, _receive) = mpsc::sync_channel(1);
@@ -10676,5 +11310,504 @@ mod tests {
         assert!(dropped.load(Ordering::Acquire));
         host.worker.shutdown();
         std::fs::remove_dir_all(root).unwrap();
+    }
+    // ---- V2-2 桌面交互层：守卫矩阵、受限视图、气泡最小前置与素材串行 ----
+
+    fn restricted_view_snapshot() -> Snapshot {
+        Snapshot {
+            revision: 1,
+            active_buddy_id: Some("offline-companion".into()),
+            buddies_revision: 1,
+            buddies: vec![BuddyView {
+                id: "offline-companion".into(),
+                label: "离线验收伙伴".into(),
+                profile_revision: 1,
+                persona_revision: 1,
+                model_revision: 1,
+            }],
+            active_buddy_persona: None,
+            buddy_commit: None,
+            active_session_id: Some("session-1".into()),
+            sessions_revision: 1,
+            session_isolation_allowed: false,
+            sessions: vec![SessionView {
+                id: "session-1".into(),
+                label: "会话 1".into(),
+                archived: false,
+                status: "ready".into(),
+            }],
+            presentation_revision: 1,
+            mode: "offline".into(),
+            revoked: false,
+            chat: ChatView {
+                draft: String::new(),
+                messages: (0..5)
+                    .map(|index| MessageView {
+                        role: if index % 2 == 0 { "user" } else { "assistant" }.into(),
+                        text: format!("m{index}"),
+                    })
+                    .collect(),
+                status: "ready".into(),
+                failure: None,
+            },
+            close_confirmation: false,
+            close_intent: None,
+            management_draft: ManagementDraftView {
+                version: 0,
+                dirty: false,
+                kind: ManagementDraftKind::None,
+            },
+            management_exit: None,
+            management_discarded_version: None,
+            chat_draft: ChatDraftView {
+                revision: 1,
+                discard: None,
+                sessions: Vec::new(),
+            },
+            active_preset: "offline-echo".into(),
+            external_transmission_allowed: false,
+            presets: Vec::new(),
+            memories: Vec::new(),
+            diagnostics: Vec::new(),
+            notice: None,
+            model_settings: None,
+            persistence_enabled: false,
+        }
+    }
+
+    #[test]
+    fn window_command_matrix_enforces_label_command_and_page_pairs() {
+        for command in [
+            "show_chat",
+            "hide_chat",
+            "show_pet",
+            "hide_pet",
+            "toggle_pause",
+            "quit",
+        ] {
+            assert!(
+                window_command_allowed("main", command, None),
+                "main must keep {command}"
+            );
+        }
+        assert!(!window_command_allowed("main", "open_bubble", None));
+        assert!(!window_command_allowed("main", "open_menu", None));
+        assert!(!window_command_allowed("main", "close_self", None));
+        assert!(!window_command_allowed("main", "show_main", Some("chat")));
+
+        assert!(window_command_allowed("pet", "show_chat", None));
+        assert!(window_command_allowed("pet", "toggle_pause", None));
+        assert!(window_command_allowed("pet", "start_dragging", None));
+        assert!(window_command_allowed("pet", "open_bubble", None));
+        assert!(window_command_allowed("pet", "open_menu", None));
+        assert!(!window_command_allowed("pet", "hide_chat", None));
+        assert!(!window_command_allowed("pet", "quit", None));
+        assert!(!window_command_allowed("pet", "close_self", None));
+
+        assert!(window_command_allowed("bubble", "show_chat", None));
+        assert!(window_command_allowed("bubble", "close_self", None));
+        assert!(window_command_allowed("bubble", "show_main", Some("chat")));
+        assert!(!window_command_allowed(
+            "bubble",
+            "show_main",
+            Some("studio")
+        ));
+        assert!(!window_command_allowed("bubble", "show_main", None));
+        assert!(!window_command_allowed("bubble", "hide_pet", None));
+        assert!(!window_command_allowed("bubble", "open_bubble", None));
+        assert!(!window_command_allowed("bubble", "open_menu", None));
+
+        for command in [
+            "show_chat",
+            "hide_pet",
+            "toggle_pause",
+            "quit",
+            "close_self",
+            "open_bubble",
+        ] {
+            assert!(
+                window_command_allowed("menu", command, None),
+                "menu must keep {command}"
+            );
+        }
+        assert!(window_command_allowed("menu", "show_main", Some("memory")));
+        assert!(window_command_allowed("menu", "show_main", Some("ability")));
+        assert!(!window_command_allowed(
+            "menu",
+            "show_main",
+            Some("profile")
+        ));
+        assert!(!window_command_allowed("menu", "start_dragging", None));
+        assert!(!window_command_allowed("menu", "hide_chat", None));
+
+        assert!(!window_command_allowed("unknown", "show_chat", None));
+        assert!(!window_command_allowed(
+            "pet",
+            "start_dragging",
+            Some("chat")
+        ));
+    }
+
+    #[test]
+    fn show_main_page_whitelist_is_closed_to_presentation_pages() {
+        assert_eq!(show_main_page("chat"), Some("chat"));
+        assert_eq!(show_main_page("memory"), Some("memory"));
+        assert_eq!(show_main_page("ability"), Some("ability"));
+        assert_eq!(show_main_page("profile"), None);
+        assert_eq!(show_main_page("studio"), None);
+        assert_eq!(show_main_page(""), None);
+        assert_eq!(show_main_page("../escape"), None);
+    }
+
+    #[test]
+    fn dispatch_matrix_limits_bubble_to_draft_send_and_silences_menu() {
+        let snapshot = restricted_view_snapshot();
+        assert!(dispatch_allowed("bubble", &guarded_draft(&snapshot, "x")));
+        assert!(dispatch_allowed("bubble", &guarded_send(&snapshot)));
+        assert!(!dispatch_allowed(
+            "bubble",
+            &ChatCommand::OpenPanel {
+                panel: "memory".into()
+            }
+        ));
+        assert!(!dispatch_allowed(
+            "bubble",
+            &ChatCommand::SelectPreset { id: "p".into() }
+        ));
+        assert!(!dispatch_allowed("bubble", &ChatCommand::Revoke));
+        assert!(!dispatch_allowed(
+            "bubble",
+            &ChatCommand::SwitchBuddy { id: "b".into() }
+        ));
+
+        // 菜单没有任何业务派发命令：不派发 open_panel，也不派发 select_preset。
+        assert!(!dispatch_allowed("menu", &guarded_send(&snapshot)));
+        assert!(!dispatch_allowed(
+            "menu",
+            &ChatCommand::OpenPanel {
+                panel: "presets".into()
+            }
+        ));
+        assert!(!dispatch_allowed(
+            "menu",
+            &ChatCommand::SelectPreset { id: "p".into() }
+        ));
+        assert!(dispatch_allowed(
+            "main",
+            &ChatCommand::SelectPreset { id: "p".into() }
+        ));
+        assert!(!dispatch_allowed("pet", &guarded_send(&snapshot)));
+    }
+
+    #[test]
+    fn material_command_matrix_only_admits_menu_play() {
+        let play = MaterialCommand::Play {
+            action_id: "idle".into(),
+            expected_resource_generation: 1,
+            expected_playback_generation: 1,
+        };
+        let load = MaterialCommand::Load {
+            path: String::from("synthetic-pack"),
+            expected_resource_generation: 1,
+            expected_playback_generation: 1,
+        };
+        let pause = MaterialCommand::Pause {
+            expected_resource_generation: 1,
+            expected_playback_generation: 1,
+        };
+        assert!(material_command_allowed("main", &play));
+        assert!(material_command_allowed("main", &load));
+        assert!(material_command_allowed("menu", &play));
+        assert!(!material_command_allowed("menu", &load));
+        assert!(!material_command_allowed("menu", &pause));
+        assert!(!material_command_allowed(
+            "menu",
+            &MaterialCommand::Unload {
+                expected_resource_generation: 1,
+                expected_playback_generation: 1,
+            }
+        ));
+        assert!(!material_command_allowed("bubble", &play));
+        assert!(!material_command_allowed("pet", &play));
+    }
+
+    #[test]
+    fn bubble_snapshot_view_keeps_only_current_chat_state_and_three_recent_messages() {
+        let snapshot = restricted_view_snapshot();
+        let view = bubble_view(&snapshot);
+        assert_eq!(view.chat.recent_messages.len(), 3);
+        assert_eq!(view.chat.recent_messages[0].text, "m2");
+        assert_eq!(view.chat.recent_messages[2].text, "m4");
+        assert_eq!(view.chat.total_messages, 5);
+        assert_eq!(view.active_session_id.as_deref(), Some("session-1"));
+        assert_eq!(view.sessions_revision, 1);
+        assert_eq!(view.active_buddy_id.as_deref(), Some("offline-companion"));
+
+        let json = serde_json::to_value(&view).unwrap();
+        let expected = [
+            "revision",
+            "mode",
+            "revoked",
+            "notice",
+            "activeBuddyId",
+            "buddiesRevision",
+            "activeSessionId",
+            "sessionsRevision",
+            "activePreset",
+            "externalTransmissionAllowed",
+            "closeConfirmation",
+            "chat",
+        ];
+        let mut keys: Vec<&str> = json
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        let mut expected_sorted = expected;
+        expected_sorted.sort_unstable();
+        assert_eq!(keys, expected_sorted, "bubble view must stay restricted");
+        let chat = &json["chat"];
+        let chat_keys: Vec<&str> = chat
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(chat_keys.len(), 5);
+        for key in [
+            "draft",
+            "status",
+            "failure",
+            "recentMessages",
+            "totalMessages",
+        ] {
+            assert!(chat.get(key).is_some(), "bubble chat missing {key}");
+        }
+        assert!(json.get("memories").is_none());
+        assert!(json.get("diagnostics").is_none());
+        assert!(json.get("presets").is_none());
+        assert!(json.get("modelSettings").is_none());
+        assert!(json.get("sessions").is_none());
+    }
+
+    #[test]
+    fn menu_snapshot_view_carries_header_preset_and_buddy_expectation_only() {
+        let snapshot = restricted_view_snapshot();
+        let view = menu_view(&snapshot);
+        assert_eq!(view.buddy_label.as_deref(), Some("离线验收伙伴"));
+        assert_eq!(view.active_buddy_id.as_deref(), Some("offline-companion"));
+        assert_eq!(view.buddies_revision, snapshot.buddies_revision);
+        assert_eq!(view.active_preset, "offline-echo");
+
+        let json = serde_json::to_value(&view).unwrap();
+        assert!(json.get("chat").is_none());
+        assert!(json.get("sessions").is_none());
+        assert!(json.get("memories").is_none());
+        assert!(json.get("diagnostics").is_none());
+        assert!(json.get("modelSettings").is_none());
+        assert!(json.get("buddies").is_none());
+    }
+
+    /// 关闭主窗（干净草稿）会销毁聊天面板；气泡发送须在同一次调用内重建面板：
+    /// 不显示主窗、不改变活动会话、不回退草稿修订、不触发关闭确认。
+    #[test]
+    fn bubble_send_rebuilds_closed_chat_panel_and_preserves_session_draft_revision() {
+        let mut host = TestHost::new();
+        assert!(
+            host.dispatch(guarded_draft(&host.snapshot(), "气泡重建前的草稿"))
+                .error
+                .is_none()
+        );
+        let session_before = host.snapshot().active_session_id.clone();
+        // 清空草稿让关闭走干净路径；记录清空后的草稿集合修订基线。
+        assert!(
+            host.dispatch(guarded_draft(&host.snapshot(), ""))
+                .error
+                .is_none()
+        );
+        let revision_baseline = host.snapshot().chat_draft.revision;
+
+        let closed = host.close();
+        assert!(closed.error.is_none(), "clean close must not fail");
+        assert!(!host.snapshot().close_confirmation);
+        assert_eq!(host.chat_visibility(), PanelVisibility::Closed);
+        assert!(!host.port.main_visible());
+
+        // 气泡发送：前置在同一次调用内重建面板并完成既有 guarded 草稿写入。
+        let reply = host.dispatch_from_bubble(guarded_draft(&host.snapshot(), "气泡重建发送"));
+        assert!(
+            reply.error.is_none(),
+            "bubble draft after close must rebuild the chat panel: {:?}",
+            reply.error
+        );
+        assert!(!host.port.main_visible(), "main window must stay hidden");
+        assert_eq!(host.chat_visibility(), PanelVisibility::Visible);
+        // 重建不改变活动会话、不回退草稿修订、不触发关闭确认。
+        assert_eq!(host.snapshot().active_session_id, session_before);
+        assert!(host.snapshot().chat_draft.revision >= revision_baseline);
+        assert!(!host.snapshot().close_confirmation);
+        let sent = host.dispatch_from_bubble(guarded_send(&host.snapshot()));
+        assert!(
+            sent.error.is_none(),
+            "bubble send after rebuild must pass: {:?}",
+            sent.error
+        );
+        assert!(
+            host.snapshot()
+                .chat
+                .messages
+                .iter()
+                .any(|m| m.role == "user" && m.text == "气泡重建发送")
+        );
+    }
+
+    /// 主窗隐藏但聊天面板只是隐藏（hide_chat 路径）时，气泡发送直接成功。
+    #[test]
+    fn bubble_send_works_while_main_window_is_hidden() {
+        let mut host = TestHost::new();
+        let (reply, _receive) = mpsc::sync_channel(1);
+        host.worker.handle(Request::SetVisibility {
+            label: "main",
+            visible: false,
+            context: Some(host.worker.active_context().unwrap()),
+            reply,
+        });
+        assert!(!host.port.main_visible());
+        let reply = host.dispatch_from_bubble(guarded_draft(&host.snapshot(), "隐藏时草稿"));
+        assert!(
+            reply.error.is_none(),
+            "hidden main must accept bubble draft"
+        );
+        let reply = host.dispatch_from_bubble(guarded_send(&host.snapshot()));
+        assert!(reply.error.is_none(), "hidden main must accept bubble send");
+        assert!(!host.port.main_visible(), "main window must stay hidden");
+    }
+
+    /// 有关闭确认挂起时，气泡派发直接拒绝（面板未销毁、确认未被扰动）。
+    #[test]
+    fn bubble_dispatch_is_rejected_while_close_confirmation_is_pending() {
+        let mut host = TestHost::new();
+        host.dispatch(guarded_draft(&host.snapshot(), "待确认草稿"));
+        let closed = host.close();
+        assert!(
+            closed
+                .snapshot
+                .is_some_and(|snapshot| snapshot.close_confirmation)
+        );
+        let reply = host.dispatch_from_bubble(guarded_send(&host.snapshot()));
+        let error = reply
+            .error
+            .expect("pending close confirmation must reject bubble");
+        assert_eq!(error.code, "close_confirmation_pending");
+        assert_eq!(error.disposition, "not_executed");
+        // 确认流程未受影响：仍可取消并保稿。
+        let cancelled = host.confirm(false);
+        assert!(cancelled.error.is_none());
+        assert!(!host.snapshot().close_confirmation);
+    }
+
+    /// 有退出确认挂起（含全伙伴草稿保护）时，气泡派发同样直接拒绝。
+    #[test]
+    fn bubble_dispatch_is_rejected_while_quit_confirmation_is_pending() {
+        let mut host = TestHost::new();
+        let initial = host.snapshot();
+        assert!(
+            host.dispatch(guarded_draft(&initial, "退出保护草稿"))
+                .error
+                .is_none()
+        );
+        let context = host.worker.active_context().unwrap();
+        let (reply, _receive) = mpsc::sync_channel(1);
+        host.worker.handle(Request::Dispatch {
+            command: ChatCommand::NewSession {
+                expected_session_id: initial.active_session_id.clone().unwrap(),
+                expected_sessions_revision: initial.sessions_revision,
+            },
+            context,
+            source: "main",
+            reply,
+        });
+        assert!(
+            host.dispatch(guarded_draft(&host.snapshot(), "b"))
+                .error
+                .is_none()
+        );
+        // 退出停在某层确认入口（应用级关闭确认或宿主级退出确认）。
+        host.worker
+            .handle_exit(ExitRequest {
+                id: 1,
+                intent: ExitIntent::QuitApplication,
+                buddy_context: Some(host.worker.active_context().unwrap()),
+            })
+            .expect("quit confirmation entry must be reachable");
+        assert!(
+            host.worker.pending_exit.is_some() || host.snapshot().close_confirmation,
+            "quit must stop at a confirmation entry"
+        );
+        let reply = host.dispatch_from_bubble(guarded_send(&host.snapshot()));
+        let error = reply.error.expect("pending quit must reject bubble");
+        assert_eq!(error.code, "close_confirmation_pending");
+        // 取消退出后气泡恢复可用。
+        let cancelled = host.confirm_with_intent(false, Some(CloseIntent::QuitApplication));
+        assert!(cancelled.error.is_none());
+        assert!(host.worker.pending_exit.is_none());
+        assert!(!host.snapshot().close_confirmation);
+        let reply = host.dispatch_from_bubble(guarded_draft(&host.snapshot(), "取消退出后"));
+        assert!(reply.error.is_none());
+    }
+
+    /// 撤权后聊天面板被强制释放：气泡的 set_draft/send 不得经重建绕过撤权。
+    #[test]
+    fn bubble_dispatch_after_revocation_stays_rejected() {
+        let mut host = TestHost::new();
+        let send = guarded_send(&host.snapshot());
+        assert!(host.dispatch(ChatCommand::Revoke).error.is_none());
+        assert!(host.snapshot().revoked);
+        let reply = host.dispatch_from_bubble(send);
+        let error = reply
+            .error
+            .expect("revoked host must reject bubble dispatch");
+        assert_eq!(error.code, "revoked");
+    }
+
+    /// 菜单 play 与主窗素材命令共用唯一 worker 队列：先由主窗暂停成功，再由
+    /// 菜单 play 串行恢复播放；状态变化经素材事件重新发布，主窗 MaterialPanel
+    /// 据此同步，菜单命令不留无回执的在途态。
+    #[test]
+    fn menu_play_serializes_with_main_window_material_commands() {
+        let mut host = TestHost::new();
+        let context = host.worker.active_context().unwrap();
+        let state = host.worker.material_host.state();
+        let generations = (state.resource_generation, state.playback_generation);
+        let pause = MaterialCommand::Pause {
+            expected_resource_generation: generations.0,
+            expected_playback_generation: generations.1,
+        };
+        let paused = host.material_command(pause, context.clone());
+        assert!(paused.ok, "main pause must succeed: {:?}", paused.error);
+        assert_eq!(host.worker.material_host.state().status, "paused");
+        let events_before = host.port.material_event_count();
+        let play = MaterialCommand::Play {
+            action_id: "idle".into(),
+            expected_resource_generation: generations.0,
+            expected_playback_generation: generations.1,
+        };
+        let played = host.material_command(play, context);
+        assert!(
+            played.ok,
+            "menu play must succeed after the queue drains: {:?}",
+            played.error
+        );
+        assert_eq!(
+            host.worker.material_host.state().status,
+            "playing",
+            "menu play goes through the same serialized host queue"
+        );
+        assert!(
+            host.port.material_event_count() > events_before,
+            "material state must be republished after menu play"
+        );
     }
 }

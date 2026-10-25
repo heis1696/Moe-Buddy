@@ -1,0 +1,57 @@
+/* v2 设计令牌（照搬 design/ui-refactor-preview-v2.html <style> 开头块，oklch 色值原样保留）。
+   V2-1 起 base.css 的旧色值已改为引用本文件的令牌：颜色随 html[data-theme]
+   深浅色切换，--h 仍为伙伴主题保留（V2-4 接管）。深浅色默认跟随系统。 */
+/* 伙伴色相驱动整套主题：切换伙伴时只改 --h，其余令牌全部派生。 */
+@property --h { syntax: '<number>'; inherits: true; initial-value: 150; }
+:root, .themed {
+  --h: 150; --cm: 1;
+  --font: 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', system-ui, sans-serif;
+  --mono: 'Cascadia Mono', Consolas, monospace;
+  --bg: oklch(0.985 0.005 var(--h));
+  --panel: oklch(1 0 0);
+  --rail: oklch(0.945 calc(0.016 * var(--cm)) var(--h));
+  --side: oklch(0.972 calc(0.01 * var(--cm)) var(--h));
+  --hover: oklch(0.94 0.014 var(--h));
+  --ink: oklch(0.26 0.018 var(--h));
+  --ink-2: oklch(0.47 0.014 var(--h));
+  --ink-3: oklch(0.63 0.01 var(--h));
+  --line: oklch(0.915 0.01 var(--h));
+  --line-2: oklch(0.87 0.014 var(--h));
+  --accent: oklch(0.53 calc(0.095 * var(--cm)) var(--h));
+  --accent-hi: oklch(0.47 calc(0.1 * var(--cm)) var(--h));
+  --on-accent: oklch(0.99 0.01 var(--h));
+  --accent-soft: oklch(0.948 calc(0.03 * var(--cm)) var(--h));
+  --accent-line: oklch(0.84 calc(0.06 * var(--cm)) var(--h));
+  --pet-body: oklch(0.93 0.045 var(--h));
+  --pet-line: oklch(0.55 0.06 var(--h));
+  --warn: oklch(0.52 0.1 70); --warn-soft: oklch(0.965 0.035 85);
+  --danger: oklch(0.53 0.15 28); --danger-soft: oklch(0.965 0.022 28);
+  --ok: oklch(0.55 0.11 150);
+  --r-lg: 14px; --r-md: 10px; --r-sm: 7px;
+  --shadow-1: 0 1px 2px oklch(0.3 0.02 var(--h) / 0.06);
+  --shadow-2: 0 8px 28px oklch(0.3 0.03 var(--h) / 0.12), 0 1px 3px oklch(0.3 0.02 var(--h) / 0.08);
+  --ease: cubic-bezier(.2,.7,.2,1);
+  transition: --h .5s var(--ease);
+}
+[data-theme='dark'], [data-theme='dark'] .themed {
+  --bg: oklch(0.205 0.01 var(--h));
+  --panel: oklch(0.235 0.012 var(--h));
+  --rail: oklch(0.17 0.012 var(--h));
+  --side: oklch(0.19 0.011 var(--h));
+  --hover: oklch(0.27 0.014 var(--h));
+  --ink: oklch(0.93 0.01 var(--h));
+  --ink-2: oklch(0.76 0.012 var(--h));
+  --ink-3: oklch(0.6 0.01 var(--h));
+  --line: oklch(0.29 0.012 var(--h));
+  --line-2: oklch(0.35 0.014 var(--h));
+  --accent: oklch(0.74 calc(0.1 * var(--cm)) var(--h));
+  --accent-hi: oklch(0.8 0.1 var(--h));
+  --on-accent: oklch(0.2 0.03 var(--h));
+  --accent-soft: oklch(0.3 calc(0.04 * var(--cm)) var(--h));
+  --accent-line: oklch(0.45 0.06 var(--h));
+  --pet-body: oklch(0.82 0.05 var(--h));
+  --pet-line: oklch(0.45 0.05 var(--h));
+  --warn: oklch(0.8 0.1 80); --warn-soft: oklch(0.3 0.04 80);
+  --danger: oklch(0.72 0.14 28); --danger-soft: oklch(0.3 0.05 28);
+  --shadow-2: 0 10px 30px oklch(0 0 0 / 0.45);
+}

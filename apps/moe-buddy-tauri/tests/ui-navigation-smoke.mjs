@@ -12,7 +12,9 @@ const binary = process.env.MOE_SMOKE_BINARY
   ? path.resolve(process.env.MOE_SMOKE_BINARY)
   : path.join(workspaceRoot, 'target', 'debug', process.platform === 'win32' ? 'moe-buddy-tauri.exe' : 'moe-buddy-tauri');
 const nativeWindowScript = path.join(appRoot, 'tests', 'native-window.ps1');
-const pages = ['chat', 'buddies', 'appearance', 'memory', 'model', 'diagnostics'];
+// v2 契约：上下文侧栏展示当前作用域页面；伙伴作用域六页，全窗共十五个页面视图。
+const pages = ['chat', 'memory', 'appearance', 'motion', 'ability', 'profile'];
+const allViews = ['chat', 'memory', 'appearance', 'motion', 'ability', 'profile', 'kb', 'skill', 'tool', 'presets', 'general', 'privacy', 'hotkeys', 'studio', 'diagnostics'];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const visible = (node) => !!node && !!(node.offsetWidth || node.offsetHeight || node.getClientRects().length);
 
@@ -195,20 +197,21 @@ async function main() {
     await cdp.send('Page.enable');
     await cdp.waitFor('window.__TAURI_INTERNALS__ !== undefined', 15_000, 'Tauri bridge');
     await cdp.waitFor(`document.querySelector('.main-view') !== null`, 20_000, 'Vue main view');
-    await cdp.waitFor(`document.querySelectorAll('.sidebar .nav-item[data-page]').length===6`, 30_000, 'six production sidebar navigation entries');
-    await cdp.waitFor(`document.querySelectorAll('[data-page-view]').length===6`, 30_000, 'connected page content');
-    const contract = await cdp.evaluate(`({nav:[...document.querySelectorAll('.sidebar .nav-item[data-page]')].map(n=>n.dataset.page),views:[...document.querySelectorAll('[data-page-view]')].map(n=>n.dataset.pageView)})`);
-    assert.deepEqual(contract.nav, pages, 'six sidebar navigation entries differ from production contract');
-    assert.deepEqual(contract.views, pages, 'six page views differ from production contract');
+    await cdp.waitFor(`document.querySelectorAll('.context-sidebar .nav-item[data-page]').length===6`, 30_000, 'pet-scope context sidebar navigation entries');
+    await cdp.waitFor(`document.querySelectorAll('.rail [data-scope]').length===4`, 30_000, 'rail scope entries');
+    await cdp.waitFor(`document.querySelectorAll('[data-page-view]').length===15`, 30_000, 'connected page content');
+    const contract = await cdp.evaluate(`({nav:[...document.querySelectorAll('.context-sidebar .nav-item[data-page]')].map(n=>n.dataset.page),views:[...document.querySelectorAll('[data-page-view]')].map(n=>n.dataset.pageView)})`);
+    assert.deepEqual(contract.nav, pages, 'pet-scope sidebar navigation entries differ from production contract');
+    assert.deepEqual(contract.views.slice().sort(), allViews.slice().sort(), 'fifteen page views differ from production contract');
     result.mainTarget = await cdp.evaluate(`({title:document.title,url:location.href})`);
     for (const page of pages) {
-      await cdp.clickElement(`.sidebar .nav-item[data-page="${page}"]`);
-      await cdp.waitFor(`document.querySelector('.sidebar .nav-item[aria-current="page"]')?.dataset.page===${JSON.stringify(page)}&&(()=>{const n=document.querySelector('[data-page-view="${page}"]');return n&&(${visible.toString()})(n)})()`, 8_000, `${page} page navigation`);
-      const evidence = await cdp.evaluate(`(()=>{const nav=[...document.querySelectorAll('.sidebar .nav-item[data-page]')];const views=[...document.querySelectorAll('[data-page-view]')];const active=document.querySelector('.sidebar .nav-item[aria-current="page"]')?.dataset.page;const visibleViews=views.filter(n=>(${visible.toString()})(n)).map(n=>n.dataset.pageView);const root=document.documentElement;const input=document.querySelector('#chat-input');return {active,visibleViews,navCount:nav.length,scrollWidth:root.scrollWidth,clientWidth:root.clientWidth,innerWidth,innerHeight,composerVisible:!!input&&(${visible.toString()})(input),pageText:document.querySelector('[data-page-view="${page}"]')?.innerText.slice(0,600)}})()`);
+      await cdp.clickElement(`.context-sidebar .nav-item[data-page="${page}"]`);
+      await cdp.waitFor(`document.querySelector('.context-sidebar .nav-item[aria-current="page"]')?.dataset.page===${JSON.stringify(page)}&&(()=>{const n=document.querySelector('[data-page-view="${page}"]');return n&&(${visible.toString()})(n)})()`, 8_000, `${page} page navigation`);
+      const evidence = await cdp.evaluate(`(()=>{const nav=[...document.querySelectorAll('.context-sidebar .nav-item[data-page]')];const views=[...document.querySelectorAll('[data-page-view]')];const active=document.querySelector('.context-sidebar .nav-item[aria-current="page"]')?.dataset.page;const visibleViews=views.filter(n=>(${visible.toString()})(n)).map(n=>n.dataset.pageView);const root=document.documentElement;const input=document.querySelector('#chat-input');return {active,visibleViews,navCount:nav.length,scrollWidth:root.scrollWidth,clientWidth:root.clientWidth,innerWidth,innerHeight,composerVisible:!!input&&(${visible.toString()})(input),pageText:document.querySelector('[data-page-view="${page}"]')?.innerText.slice(0,600)}})()`);
       result.pages[page] = evidence;
       assert.equal(evidence.active, page, `${page} active sidebar navigation mismatch`);
       assert.deepEqual(evidence.visibleViews, [page], `${page} visible view mismatch`);
-      assert.equal(evidence.navCount, 6, 'sidebar navigation must contain exactly six entries');
+      assert.equal(evidence.navCount, 6, 'context sidebar navigation must contain exactly the pet-scope six entries');
       assert.ok(evidence.scrollWidth <= evidence.clientWidth, `${page} has horizontal overflow`);
       const shot = await cdp.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
       const shotPath = path.join(runRoot, `${page}.png`);
@@ -217,8 +220,8 @@ async function main() {
     }
     result.checks.push({ id: 'six-page-navigation', status: 'passed' });
 
-    await cdp.clickElement('.sidebar .nav-item[data-page="chat"]');
-    await cdp.waitFor(`document.querySelector('.sidebar .nav-item[aria-current="page"]')?.dataset.page==='chat'`, 5_000, 'chat before layout checks');
+    await cdp.clickElement('.context-sidebar .nav-item[data-page="chat"]');
+    await cdp.waitFor(`document.querySelector('.context-sidebar .nav-item[aria-current="page"]')?.dataset.page==='chat'`, 5_000, 'chat before layout checks');
     const normal = await cdp.evaluate(`(()=>{const r=document.documentElement;const e=document.querySelector('#chat-input');return {innerWidth,innerHeight,scrollWidth:r.scrollWidth,clientWidth:r.clientWidth,composerVisible:!!e&&(${visible.toString()})(e)}})()`);
     assert.ok(normal.innerWidth >= 900 && normal.innerHeight >= 650, `native main window is smaller than baseline: ${JSON.stringify(normal)}`);
     assert.ok(normal.scrollWidth <= normal.clientWidth && normal.composerVisible, 'baseline chat layout is not usable');
@@ -237,47 +240,47 @@ async function main() {
     await sleep(300);
 
     await cdp.typeInto('#chat-input', 'synthetic cross-page draft');
-    await cdp.clickElement('.sidebar .nav-item[data-page="memory"]');
-    await cdp.waitFor(`document.querySelector('.sidebar .nav-item[aria-current="page"]')?.dataset.page==='memory'`, 5_000, 'memory after chat draft');
-    await cdp.clickElement('.sidebar .nav-item[data-page="chat"]');
-    await cdp.waitFor(`document.querySelector('.sidebar .nav-item[aria-current="page"]')?.dataset.page==='chat'`, 5_000, 'chat after returning from memory');
+    await cdp.clickElement('.context-sidebar .nav-item[data-page="memory"]');
+    await cdp.waitFor(`document.querySelector('.context-sidebar .nav-item[aria-current="page"]')?.dataset.page==='memory'`, 5_000, 'memory after chat draft');
+    await cdp.clickElement('.context-sidebar .nav-item[data-page="chat"]');
+    await cdp.waitFor(`document.querySelector('.context-sidebar .nav-item[aria-current="page"]')?.dataset.page==='chat'`, 5_000, 'chat after returning from memory');
     const draft = await cdp.evaluate(`document.querySelector('#chat-input')?.value ?? null`);
     assert.equal(draft, 'synthetic cross-page draft', 'chat draft did not survive page navigation');
     result.checks.push({ id: 'chat-draft-across-pages', status: 'passed' });
 
-    await cdp.clickElement('.sidebar .nav-item[data-page="memory"]');
-    await cdp.waitFor(`document.querySelector('.sidebar .nav-item[aria-current="page"]')?.dataset.page==='memory'`, 5_000, 'memory page');
-    await cdp.clickElement('.sidebar .nav-item[data-page="memory"]');
+    await cdp.clickElement('.context-sidebar .nav-item[data-page="memory"]');
+    await cdp.waitFor(`document.querySelector('.context-sidebar .nav-item[aria-current="page"]')?.dataset.page==='memory'`, 5_000, 'memory page');
+    await cdp.clickElement('.context-sidebar .nav-item[data-page="memory"]');
     await cdp.waitFor(`document.querySelector('.remember-form textarea') !== null`, 5_000, 'memory remember form textarea');
     await cdp.typeInto('.remember-form textarea', 'synthetic unsaved memory draft');
-    await cdp.clickElement('.sidebar .nav-item[data-page="chat"]');
+    await cdp.clickElement('.context-sidebar .nav-item[data-page="chat"]');
     const guard = await cdp.evaluate(`(()=>{const d=document.querySelector('[role="dialog"],[role="alertdialog"]');return {text:d?.innerText??'',buttons:[...(d?.querySelectorAll('button')??[])].map(n=>n.textContent.trim())}})()`);
     assert.ok(guard.text, 'dirty memory navigation did not request confirmation');
     assert.ok(guard.buttons.includes('继续编辑'), 'memory navigation confirmation lacks the real cancel action');
     await cdp.clickElement(`Array.from(document.querySelectorAll('[role="dialog"] button,[role="alertdialog"] button')).find(n=>n.textContent.trim()==='继续编辑')`);
-    await cdp.waitFor(`document.querySelector('.sidebar .nav-item[aria-current="page"]')?.dataset.page==='memory'`, 5_000, 'memory page retained after continue editing');
+    await cdp.waitFor(`document.querySelector('.context-sidebar .nav-item[aria-current="page"]')?.dataset.page==='memory'`, 5_000, 'memory page retained after continue editing');
     assert.equal(await cdp.evaluate(`document.querySelector('.remember-form textarea')?.value ?? null`), 'synthetic unsaved memory draft', 'canceling navigation lost memory draft');
     result.checks.push({ id: 'memory-dirty-navigation-cancel', status: 'passed', evidence: { dialog: guard.text } });
-    await cdp.clickElement('.sidebar .nav-item[data-page="chat"]');
+    await cdp.clickElement('.context-sidebar .nav-item[data-page="chat"]');
     await cdp.clickElement(`Array.from(document.querySelectorAll('[role="dialog"] button,[role="alertdialog"] button')).find(n=>n.textContent.trim()==='放弃并离开')`);
-    await cdp.waitFor(`document.querySelector('.sidebar .nav-item[aria-current="page"]')?.dataset.page==='chat'`, 5_000, 'chat after confirmed memory discard');
+    await cdp.waitFor(`document.querySelector('.context-sidebar .nav-item[aria-current="page"]')?.dataset.page==='chat'`, 5_000, 'chat after confirmed memory discard');
     result.checks.push({ id: 'memory-dirty-navigation-confirm', status: 'passed' });
 
-    await cdp.clickElement('.sidebar .nav-item[data-page="model"]');
-    const modelField = `Array.from(document.querySelectorAll('[data-page-view="model"] input:not([type="checkbox"]):not([type="password"]),[data-page-view="model"] textarea')).find(n=>!!(n.offsetWidth||n.offsetHeight||n.getClientRects().length))`;
-    await cdp.clickElement('.sidebar .nav-item[data-page="model"]');
+    await cdp.clickElement('.context-sidebar .nav-item[data-page="presets"]');
+    const modelField = `Array.from(document.querySelectorAll('[data-page-view="presets"] input:not([type="checkbox"]):not([type="password"]),[data-page-view="presets"] textarea')).find(n=>!!(n.offsetWidth||n.offsetHeight||n.getClientRects().length))`;
+    await cdp.clickElement('.context-sidebar .nav-item[data-page="presets"]');
     await cdp.waitFor(`${modelField} !== undefined`, 5_000, 'model form reopened');
     assert.ok(await cdp.evaluate(`${modelField} !== undefined`), 'model page has no visible editable field');
     await cdp.typeInto(modelField, 'synthetic unsaved model draft');
-    await cdp.clickElement('.sidebar .nav-item[data-page="diagnostics"]');
+    await cdp.clickElement('.context-sidebar .nav-item[data-page="diagnostics"]');
     const modelGuard = await cdp.evaluate(`(()=>{const d=document.querySelector('[role="dialog"],[role="alertdialog"]');return {text:d?.innerText??'',buttons:[...(d?.querySelectorAll('button')??[])].map(n=>n.textContent.trim())}})()`);
     assert.ok(modelGuard.text && modelGuard.buttons.includes('继续编辑') && modelGuard.buttons.includes('放弃并离开'), 'dirty model navigation did not offer cancel and discard');
     await cdp.clickElement(`Array.from(document.querySelectorAll('[role="dialog"] button,[role="alertdialog"] button')).find(n=>n.textContent.trim()==='继续编辑')`);
-    await cdp.waitFor(`document.querySelector('.sidebar .nav-item[aria-current="page"]')?.dataset.page==='model'`, 5_000, 'model retained after continue editing');
+    await cdp.waitFor(`document.querySelector('.context-sidebar .nav-item[aria-current="page"]')?.dataset.page==='model'`, 5_000, 'model retained after continue editing');
     assert.equal(await cdp.evaluate(`${modelField}?.value ?? null`), 'synthetic unsaved model draft', 'canceling model navigation lost draft');
-    await cdp.clickElement('.sidebar .nav-item[data-page="diagnostics"]');
+    await cdp.clickElement('.context-sidebar .nav-item[data-page="diagnostics"]');
     await cdp.clickElement(`Array.from(document.querySelectorAll('[role="dialog"] button,[role="alertdialog"] button')).find(n=>n.textContent.trim()==='放弃并离开')`);
-    await cdp.waitFor(`document.querySelector('.sidebar .nav-item[aria-current="page"]')?.dataset.page==='diagnostics'`, 5_000, 'diagnostics after confirmed model discard');
+    await cdp.waitFor(`document.querySelector('.context-sidebar .nav-item[aria-current="page"]')?.dataset.page==='diagnostics'`, 5_000, 'diagnostics after confirmed model discard');
     result.checks.push({ id: 'model-dirty-navigation-cancel-and-confirm', status: 'passed', evidence: { dialog: modelGuard.text, draftRetainedOnCancel: true } });
 
     const alerts = await cdp.evaluate(`(()=>{const shown=n=>!!n&&(n.offsetWidth||n.offsetHeight||n.getClientRects().length);return [...document.querySelectorAll('[role="alert"]')].filter(shown).map(n=>n.innerText.trim()).filter(Boolean)})()`);

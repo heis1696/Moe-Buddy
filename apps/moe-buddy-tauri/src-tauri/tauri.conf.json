@@ -13,7 +13,37 @@
     },
     "windows": [
       { "label": "main", "title": "Moe Buddy", "width": 960, "height": 720, "visible": true, "resizable": true },
-      { "label": "pet", "title": "Moe Buddy Pet", "width": 320, "height": 320, "visible": true, "decorations": false, "transparent": true, "alwaysOnTop": true, "skipTaskbar": true, "shadow": false }
+      { "label": "pet", "title": "Moe Buddy Pet", "width": 320, "height": 320, "visible": true, "decorations": false, "transparent": true, "alwaysOnTop": true, "skipTaskbar": true, "shadow": false },
+      {
+        "label": "bubble",
+        "title": "Moe Buddy 快捷聊天",
+        "width": 330,
+        "height": 360,
+        "visible": false,
+        "focus": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "shadow": false,
+        "resizable": false,
+        "dragDropEnabled": false
+      },
+      {
+        "label": "menu",
+        "title": "Moe Buddy 菜单",
+        "width": 680,
+        "height": 560,
+        "visible": false,
+        "focus": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "shadow": false,
+        "resizable": false,
+        "dragDropEnabled": false
+      }
     ]
   },
   "bundle": { "active": false, "icon": [] }

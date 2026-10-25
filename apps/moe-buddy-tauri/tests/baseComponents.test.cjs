@@ -19,7 +19,32 @@ const BASE_COMPONENTS = [
   'EmptyState',
   'BaseDialog',
 ];
-const VIEWS = ['src/app/MainView.vue', 'src/app/MaterialPanel.vue', 'src/app/NoticeView.vue'];
+// V2-1 组件化后的视图集：主视图 + 独立组件 + 外壳与十五个页面组件
+// （资源库三分区共用一个组件；对话/记忆/外观/诊断沿用既有页面）。
+const VIEWS = [
+  'src/app/MainView.vue',
+  'src/app/MaterialPanel.vue',
+  'src/app/NoticeView.vue',
+  'src/app/shell/CompanionRail.vue',
+  'src/app/shell/ContextSidebar.vue',
+  'src/app/shell/TopBar.vue',
+  'src/app/shell/CommandPalette.vue',
+  'src/app/pages/ChatPage.vue',
+  'src/app/pages/AppearancePage.vue',
+  'src/app/pages/MemoryPage.vue',
+  'src/app/pages/MotionPage.vue',
+  'src/app/pages/AbilityPage.vue',
+  'src/app/pages/ProfilePage.vue',
+  'src/app/pages/LibraryPage.vue',
+  'src/app/pages/SettingsPresetsPage.vue',
+  'src/app/pages/SettingsGeneralPage.vue',
+  'src/app/pages/SettingsPrivacyPage.vue',
+  'src/app/pages/SettingsHotkeysPage.vue',
+  'src/app/pages/StudioPage.vue',
+  'src/app/pages/DiagnosticsPage.vue',
+];
+// 视图样式来源：主视图样式在 V2-0 迁到 main-view.css，独立组件仍带 scoped 样式块。
+const STYLE_SOURCES = ['src/app/main-view.css', 'src/app/MaterialPanel.vue', 'src/app/NoticeView.vue'];
 
 /** 圆角 token 覆盖的裸值；命中即要求 token 化或显式豁免标记。 */
 const BARE_RADIUS = [16, 10, 18];
@@ -28,6 +53,7 @@ const BARE_FONT = [10, 11, 12, 13, 14, 17];
 
 function styleSection(rel) {
   const source = read(rel);
+  if (rel.endsWith('.css')) return source;
   const match = source.match(/<style scoped>([\s\S]*?)<\/style>/);
   assert.ok(match, `${rel} 必须保留 scoped 样式块`);
   return match[1];
@@ -45,8 +71,9 @@ test('七个基础组件存在且至少被一个视图引用', () => {
   for (const name of BASE_COMPONENTS) {
     const file = `src/app/base/${name}.vue`;
     assert.ok(fs.existsSync(path.join(appRoot, file)), `${file} 必须存在`);
-    const referenced = VIEWS.some((view) => read(view).includes(`from './base/${name}.vue'`));
-    assert.ok(referenced, `${name} 必须至少被一个视图导入（MainView/MaterialPanel/NoticeView）`);
+    // 页面与外壳组件经 ../base/ 相对路径导入，主视图与同层组件经 ./base/。
+    const referenced = VIEWS.some((view) => read(view).includes(`/base/${name}.vue'`));
+    assert.ok(referenced, `${name} 必须至少被一个视图导入（MainView/外壳/页面/MaterialPanel/NoticeView）`);
   }
 });
 
@@ -124,8 +151,8 @@ test('基础组件样式只用 token，不回退到裸圆角或裸字号', () =>
   }
 });
 
-test('三视图 style 区不再有裸 16/10/18px 圆角（radius-exempt 标记除外）', () => {
-  for (const view of VIEWS) {
+test('视图样式来源不再有裸 16/10/18px 圆角（radius-exempt 标记除外）', () => {
+  for (const view of STYLE_SOURCES) {
     const css = styleSection(view);
     const declarations = css.match(/[^;{}]*border-radius:[^;]+;/g) ?? [];
     for (const declaration of declarations) {
@@ -140,8 +167,8 @@ test('三视图 style 区不再有裸 16/10/18px 圆角（radius-exempt 标记�
   }
 });
 
-test('三视图 style 区不再有字号刻度内的裸字号（媒体查询响应式标题除外）', () => {
-  for (const view of VIEWS) {
+test('视图样式来源不再有字号刻度内的裸字号（媒体查询响应式标题除外）', () => {
+  for (const view of STYLE_SOURCES) {
     const css = styleSection(view);
     const lines = css.split('\n');
     for (const line of lines) {

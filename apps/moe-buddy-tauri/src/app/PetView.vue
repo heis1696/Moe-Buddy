@@ -59,6 +59,8 @@ let layoutTimer: ReturnType<typeof setTimeout> | null = null;
 let appliedLayoutKey = '';
 let lastPresentationSequence = 0;
 let dragState: DragState | null = null;
+/** 拖动结束后置位：紧随其后的原生 dblclick 不再打开气泡。 */
+let suppressDoubleClick = false;
 let disposed = false;
 let unlisteners: Unlisten[] = [];
 const maskQueue = createMaskQueue();
@@ -379,17 +381,28 @@ function scheduleLayoutSync(): void {
   }, 80);
 }
 
-async function openChat(): Promise<void> {
+async function openBubble(): Promise<void> {
   try {
-    await invokeWindowCommand('show_chat');
+    await invokeWindowCommand('open_bubble');
   } catch {
-    actionError.value = '打开聊天失败，请从主窗口操作。';
+    actionError.value = '打开快捷聊天失败，请从主窗口操作。';
+  }
+}
+
+/** 右键/Shift+F10 打开菜单；带鼠标锚点时宿主以光标位置定位，否则用窗口右上角。 */
+async function openMenu(anchor?: { x: number; y: number }): Promise<void> {
+  try {
+    await invokeWindowCommand('open_menu', undefined, anchor ? { anchor } : undefined);
+  } catch {
+    actionError.value = '打开菜单失败，请从主窗口操作。';
   }
 }
 
 function onPointerDown(event: PointerEvent): void {
   if (event.button !== 0) return;
   event.preventDefault();
+  // 新按下即恢复双击资格；拖动结束后由 onPointerUp 置位的抑制标记在此清除。
+  suppressDoubleClick = false;
   dragState = {
     pointerId: event.pointerId,
     startX: event.screenX,
@@ -431,10 +444,10 @@ function releaseCapture(pointerId: number): void {
 
 function onPointerUp(event: PointerEvent): void {
   if (dragState === null || event.pointerId !== dragState.pointerId) return;
-  const shouldOpenChat = !dragState.dragging;
+  // 单击不再打开任何窗口；拖动结束必须抑制其后的双击，避免拖完误开气泡。
+  if (dragState.dragging) suppressDoubleClick = true;
   dragState = null;
   releaseCapture(event.pointerId);
-  if (shouldOpenChat) void openChat();
 }
 
 function onPointerCancel(event: PointerEvent): void {
@@ -443,10 +456,30 @@ function onPointerCancel(event: PointerEvent): void {
   releaseCapture(event.pointerId);
 }
 
-function onKeydown(event: KeyboardEvent): void {
-  if (event.key !== 'Enter' && event.key !== ' ') return;
+function onDoubleClick(): void {
+  if (suppressDoubleClick) {
+    suppressDoubleClick = false;
+    return;
+  }
+  void openBubble();
+}
+
+function onContextMenu(event: MouseEvent): void {
   event.preventDefault();
-  void openChat();
+  void openMenu({ x: event.clientX, y: event.clientY });
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault();
+    void openBubble();
+    return;
+  }
+  if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+    event.preventDefault();
+    // 键盘触发没有鼠标位置：宿主以宠物窗右上角为锚点。
+    void openMenu();
+  }
 }
 
 const accessibleFrameText = computed(() => {
@@ -493,11 +526,13 @@ onBeforeUnmount(() => {
     class="pet-stage"
     role="button"
     tabindex="0"
-    aria-label="Moe Buddy 宠物：点击打开聊天，拖动移动位置"
+    aria-label="Moe Buddy 宠物：双击打开聊天，右键打开菜单，拖动移动位置"
     @pointerdown="onPointerDown"
     @pointermove="onPointerMove"
     @pointerup="onPointerUp"
     @pointercancel="onPointerCancel"
+    @dblclick="onDoubleClick"
+    @contextmenu="onContextMenu"
     @keydown="onKeydown"
   >
     <canvas ref="canvasRef" class="pet-canvas" aria-hidden="true" />

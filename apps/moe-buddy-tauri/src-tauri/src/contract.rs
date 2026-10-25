@@ -187,7 +187,7 @@ pub(super) struct MessageView {
     pub text: String,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub(super) struct Failure {
     pub code: String,
     pub message: String,
@@ -198,6 +198,74 @@ pub(super) struct Failure {
 pub(super) struct DispatchResult {
     pub snapshot: Option<Snapshot>,
     pub error: Option<Failure>,
+}
+
+/// `prototype_snapshot` 的按窗口返回：同一个 `{snapshot, error}` 信封内，
+/// main 拿完整快照，bubble/menu 只拿宿主在返回前过滤出的受限视图。
+#[derive(Clone, Serialize)]
+#[serde(untagged)]
+pub(super) enum SnapshotEnvelope {
+    Main(Box<DispatchResult>),
+    Bubble(BubbleSnapshotResult),
+    Menu(MenuSnapshotResult),
+}
+
+#[derive(Clone, Serialize)]
+pub(super) struct BubbleSnapshotResult {
+    pub snapshot: Option<BubbleSnapshotView>,
+    pub error: Option<Failure>,
+}
+
+#[derive(Clone, Serialize)]
+pub(super) struct MenuSnapshotResult {
+    pub snapshot: Option<MenuSnapshotView>,
+    pub error: Option<Failure>,
+}
+
+/// 气泡窗的受限快照：只含当前会话聊天所需的最小状态，携带派发回执所需的
+/// 伙伴与会话预期；不含记忆、诊断、会话目录正文、管理稿或模型配置。
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BubbleSnapshotView {
+    pub revision: u64,
+    pub mode: String,
+    pub revoked: bool,
+    pub notice: Option<String>,
+    pub active_buddy_id: Option<String>,
+    pub buddies_revision: u64,
+    pub active_session_id: Option<String>,
+    pub sessions_revision: u64,
+    pub active_preset: String,
+    pub external_transmission_allowed: bool,
+    pub close_confirmation: bool,
+    pub chat: BubbleChatView,
+}
+
+/// 气泡聊天投影：权威草稿正文、最近 3 条消息、消息总数与当前聊天状态。
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BubbleChatView {
+    pub draft: String,
+    pub status: String,
+    pub failure: Option<String>,
+    pub recent_messages: Vec<MessageView>,
+    pub total_messages: usize,
+}
+
+/// 菜单窗的受限快照：只含状态头、预设摘要与派发素材播放所需的伙伴预期；
+/// 不含聊天、会话、记忆、诊断或模型配置。
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct MenuSnapshotView {
+    pub revision: u64,
+    pub revoked: bool,
+    pub notice: Option<String>,
+    pub buddy_label: Option<String>,
+    pub active_buddy_id: Option<String>,
+    pub buddies_revision: u64,
+    pub active_preset: String,
+    pub external_transmission_allowed: bool,
+    pub close_confirmation: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize)]

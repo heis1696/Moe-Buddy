@@ -467,15 +467,15 @@ onBeforeUnmount(() => {
 .material-drop {
   padding: 25px 18px;
   text-align: center;
-  border: 1px dashed #a9b99a;
+  border: 1.5px dashed var(--line-2);
   border-radius: 12px;
-  background: #f7f9f3;
+  background: var(--bg);
   transition: background 0.16s, border-color 0.16s;
 }
 
 .material-drop.active {
-  border-color: #718962;
-  background: #eaf1e0;
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
 }
 
 .material-drop.disabled {

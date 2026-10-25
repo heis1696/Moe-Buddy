@@ -2,8 +2,11 @@ import { createApp } from 'vue';
 import MainView from './app/MainView.vue';
 import NoticeView from './app/NoticeView.vue';
 import PetView from './app/PetView.vue';
+import BubbleView from './app/BubbleView.vue';
+import MenuView from './app/MenuView.vue';
 import { currentWindowLabel, runningInTauri } from './platform/tauri';
 import { resolveWindowPage } from './core/windowLabel';
+import './styles/tokens.css';
 import './styles/base.css';
 
 function showBootFailure(): void {
@@ -39,6 +42,20 @@ function mountApp(): void {
     return;
   }
 
+  if (page === 'bubble') {
+    document.documentElement.dataset.window = 'bubble';
+    document.title = 'Moe Buddy · 快捷聊天';
+    createApp(BubbleView).mount(root);
+    return;
+  }
+
+  if (page === 'menu') {
+    document.documentElement.dataset.window = 'menu';
+    document.title = 'Moe Buddy · 菜单';
+    createApp(MenuView).mount(root);
+    return;
+  }
+
   if (page === 'main') {
     document.documentElement.dataset.window = 'main';
     document.title = 'Moe Buddy · 离线验证';
@@ -50,7 +67,7 @@ function mountApp(): void {
   document.title = 'Moe Buddy';
   createApp(NoticeView, {
     title: '未识别的窗口',
-    message: `当前窗口 label 为“${label ?? '未知'}”，原型只支持 main 与 pet。`,
+    message: `当前窗口 label 为“${label ?? '未知'}”，原型只支持 main、pet、bubble 与 menu。`,
     hint: '请从桌面应用主窗口重新打开聊天或宠物窗口。',
   }).mount(root);
 }

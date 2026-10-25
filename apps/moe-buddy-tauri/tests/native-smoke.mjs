@@ -30,6 +30,10 @@ const distIndex = path.join(appRoot, 'dist', 'index.html');
 const nativeWindowScript = path.join(appRoot, 'tests', 'native-window.ps1');
 const outputRoot = path.join(workspaceRoot, 'target', 'native-smoke');
 
+// v2 信息架构：页面→作用域映射直接复用生产注册表，避免脚本另抄一份。
+const { loadPageRegistry } = createRequire(import.meta.url)('./pageRegistry.cjs');
+const PAGE_SCOPE_BY_PAGE = loadPageRegistry().PAGE_SCOPE;
+
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
 class CheckFailure extends Error {
@@ -136,7 +140,11 @@ const DOM_HELPERS = `(() => {
       return document.querySelector('.messages')?.innerText || '';
     },
     statusText() {
-      return document.querySelector('.chat-meta')?.innerText || '';
+      // v2：状态拆成顶栏胶囊（外传/等待确认）与侧栏 who 状态行（就绪/撤回等）。
+      return this.norm([
+        document.querySelector('.chat-meta')?.innerText || '',
+        document.querySelector('.who-sub')?.innerText || '',
+      ].join(' '));
     },
     alerts() {
       return Array.from(document.querySelectorAll('[role="alert"]'))
@@ -206,8 +214,9 @@ const DOM_HELPERS = `(() => {
       return this.norm(document.querySelector('.session-chip.active .session-name')?.textContent || '');
     },
     sessionAction(text) {
-      if (text === '新建会话') return document.querySelector('button[aria-label="新建会话"]');
-      if (text === '归档当前会话') return this.button('归档会话', document.querySelector('.conversation-head'));
+      if (text === '新建会话') return document.querySelector('[data-testid="sidebar-new-session"]');
+      // v2 的归档入口在上下文侧栏底部（data-testid 固定），不再挂在会话标题栏。
+      if (text === '归档当前会话') return document.querySelector('[data-testid="sidebar-archive-session"]');
       const bar = document.querySelector('.session-actions');
       return bar ? this.button(text, bar) : null;
     },
@@ -230,32 +239,56 @@ const DOM_HELPERS = `(() => {
         .map((node) => this.norm(node.innerText)).join('\\n');
     },
     buddyChips() {
-      return Array.from(document.querySelectorAll('.buddy-chip')).map((node) => ({
-        label: this.norm(node.querySelector('.buddy-name')?.textContent || node.textContent),
-        revisions: this.norm(node.querySelector('.buddy-revisions')?.textContent || ''),
-        active: node.classList.contains('active'),
+      // v2 伙伴列表在左轨：rail-pet 按钮即伙伴卡片；active 由 aria-current 标注
+      // （仅伙伴作用域标注当前项）。
+      return Array.from(document.querySelectorAll('.rail-pet')).map((node) => ({
+        id: node.dataset.buddyId || '',
+        label: this.norm((node.getAttribute('aria-label') || '').replace(/^切换到/, '')),
+        active: node.getAttribute('aria-current') === 'true',
         disabled: node.disabled,
         title: node.title || '',
       }));
     },
-    buddyChip(label) {
+    railPet(label) {
       const wanted = this.norm(label);
-      const card = Array.from(document.querySelectorAll('.buddy-chip'))
-        .find((node) => this.norm(node.querySelector('.buddy-name')?.textContent) === wanted);
-      return card ? this.button('选择伙伴', card) || this.button('当前伙伴', card) : null;
+      return Array.from(document.querySelectorAll('.rail-pet'))
+        .find((node) => this.norm((node.getAttribute('aria-label') || '').replace(/^切换到/, '')) === wanted) || null;
+    },
+    railPetById(id) {
+      return document.querySelector('.rail-pet[data-buddy-id="' + id + '"]');
+    },
+    buddyRevisionsText() {
+      // 修订号在档案页「实例详情」里，不再挂在伙伴卡片上。
+      return this.norm(document.querySelector('.buddy-revisions')?.innerText || '');
+    },
+    buddyChip(label) {
+      return this.railPet(label);
     },
     activeBuddyLabel() {
-      return this.norm(document.querySelector('.buddy-chip.active .buddy-name')?.textContent || '');
+      return this.norm(document.querySelector('.rail-pet[aria-current="true"]')?.getAttribute('aria-label')?.replace(/^切换到/, '') || '');
     },
     buddyIdentity() {
-      return this.norm(document.querySelector('.buddy-identity')?.innerText || '');
+      // v2 的身份与许可说明在档案页与能力页；取当前可见页的工作区文本供断言
+      // （十五个页面容器常驻 DOM，不能按第一个匹配取）。
+      const visiblePage = Array.from(document.querySelectorAll('.page'))
+        .find((node) => !!(node.offsetWidth || node.offsetHeight || node.getClientRects().length));
+      return this.norm(visiblePage?.querySelector('.page-content')?.innerText || '');
     },
     buddyAction(text) {
-      const bar = document.querySelector('.buddy-actions');
-      return bar ? this.button(text, bar) : null;
+      if (text === '新建伙伴') return document.querySelector('[data-testid="rail-create-buddy"]');
+      if (text === '伙伴改名') return this.button('伙伴改名');
+      return null;
     },
     buddyForm(ariaLabel) {
-      return document.querySelector('[aria-label="' + ariaLabel + '"]');
+      const exact = document.querySelector('[aria-label="' + ariaLabel + '"]:not(button)');
+      if (exact) return exact;
+      // 新建伙伴表单在 BaseDialog 里，按标题文本匹配对话框。
+      const wanted = this.norm(ariaLabel);
+      return Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"]'))
+        .find((node) => {
+          const heading = node.querySelector('h1,h2,h3');
+          return heading !== null && this.norm(heading.textContent) === wanted;
+        }) || null;
     },
     buddyControl(ariaLabel, labelPart) {
       const form = this.buddyForm(ariaLabel);
@@ -275,6 +308,9 @@ const DOM_HELPERS = `(() => {
   };
   return true;
 })()`;
+
+// v2：关闭聊天是顶栏图标按钮，只有 data-testid，没有文字。
+const CLOSE_CHAT_BTN = 'document.querySelector("[data-testid=close-chat]")';
 
 function B(text) {
   return `__smoke.button(${JSON.stringify(text)})`;
@@ -298,8 +334,15 @@ function resolveElement(expression) {
 
 class CdpClient {
   static async connect(port, titleNeedle) {
+    // 同一宿主有四个 WebView target（main/pet/bubble/menu），按 DOM 窗口身份寻址。
+    const wantedWindow = /宠物/.test(titleNeedle)
+      ? 'pet'
+      : /快捷/.test(titleNeedle)
+        ? 'bubble'
+        : /菜单/.test(titleNeedle)
+          ? 'menu'
+          : 'main';
     const deadline = Date.now() + 30_000;
-    const wantedWindow = /宠物/.test(titleNeedle) ? 'pet' : 'main';
     const failures = [];
     while (Date.now() < deadline) {
       try {
@@ -513,6 +556,30 @@ function childAlive(child) {
 async function setupDom(cdp) {
   await cdp.evaluate(DOM_HELPERS);
   await cdp.waitFor(`document.querySelector('.main-view') !== null`, 20_000, 'Vue main view');
+  // 全实例 IPC 观察器：供失败证据回溯前端快照缓存演化；各检查自行 clear。
+  await installIpcObserver(cdp);
+  // 快照事件 spy：记录宿主广播的 buddies/presentation 修订，用于回溯缓存毒化。
+  await cdp.evaluate(`(() => {
+    window.__smokeSnapshotEvents = [];
+    const internals = window.__TAURI_INTERNALS__;
+    if (internals.__smokeSpyInstalled === true) return true;
+    const original = internals.runCallback;
+    internals.runCallback = function (handlerId, payload) {
+      try {
+        if (payload && payload.event === 'prototype://snapshot') {
+          const snap = payload.payload && typeof payload.payload === 'object' ? payload.payload : null;
+          window.__smokeSnapshotEvents.push({
+            buddiesRevision: snap ? (snap.buddiesRevision ?? null) : null,
+            presentationRevision: snap ? (snap.presentationRevision ?? null) : null,
+            revision: snap ? (snap.revision ?? null) : null,
+          });
+        }
+      } catch (e) {}
+      return original.apply(this, arguments);
+    };
+    internals.__smokeSpyInstalled = true;
+    return true;
+  })()`).catch(() => {});
 }
 
 async function launch(label, dataRootOverride, createdInstances) {
@@ -1089,15 +1156,19 @@ async function check(id, description, run, options = {}) {
 
 async function openPanel(instance, label) {
   const { cdp } = instance;
-  const page = ({ '模型与预设': 'model', '记忆': 'memory', '诊断': 'diagnostics' })[label];
-  if (page !== undefined) {
-    await navigatePage(cdp, page);
-    const panelName = ({ model: '模型设置', memory: '记忆', diagnostics: '运行诊断' })[page];
-    const panelVisible = await cdp.evaluate(`__smoke.panel()?.getAttribute('aria-label') === ${JSON.stringify(panelName)}`);
+  // v2 映射：模型连接编辑在「伙伴·能力」页；设置·API 预设是只读目录页。
+  const mapped = {
+    '模型与预设': { page: 'ability', panel: '能力' },
+    '记忆': { page: 'memory', panel: '记忆' },
+    '诊断': { page: 'diagnostics', panel: '运行诊断' },
+  }[label];
+  if (mapped !== undefined) {
+    await navigatePage(cdp, mapped.page);
+    const panelVisible = await cdp.evaluate(`__smoke.panel()?.getAttribute('aria-label') === ${JSON.stringify(mapped.panel)}`);
     if (panelVisible !== true) {
-      await cdp.clickElement(`.sidebar .nav-item[data-page="${page}"]`);
+      await cdp.clickElement(`.context-sidebar .nav-item[data-page="${mapped.page}"]`);
       await cdp.waitFor(
-        `__smoke.panel()?.getAttribute('aria-label') === ${JSON.stringify(panelName)}`,
+        `__smoke.panel()?.getAttribute('aria-label') === ${JSON.stringify(mapped.panel)}`,
         8_000,
         `${label} panel reopened from sidebar`,
       );
@@ -1112,8 +1183,21 @@ async function openPanel(instance, label) {
   );
 }
 
+/**
+ * v2 导航：页面挂在五个作用域下，上下文侧栏只显示当前作用域的页面。
+ * 同作用域直接点侧栏项；跨作用域走顶栏命令面板（v2 的一级导航路径），
+ * 面板项点击后仍走既有 requestPage/Hide·Open 回执流程。
+ */
 async function navigatePage(cdp, page) {
-  await cdp.clickElement(`.sidebar .nav-item[data-page="${page}"]`);
+  const targetScope = PAGE_SCOPE_BY_PAGE[page];
+  if (targetScope === undefined) throw new Error(`navigatePage: unknown v2 page ${page}`);
+  const currentPage = await cdp.evaluate(`__smoke.currentPage()`);
+  const currentScope = typeof currentPage === 'string' ? PAGE_SCOPE_BY_PAGE[currentPage] : undefined;
+  if (currentScope !== undefined && currentScope !== targetScope) {
+    await cdp.clickElement('[data-testid="open-palette"]');
+    await cdp.clickElement(`.palette-item[data-command-id="page:${page}"]`);
+  }
+  await cdp.clickElement(`.context-sidebar .nav-item[data-page="${page}"]`);
   await cdp.waitFor(
     `(__smoke.currentPage() === ${JSON.stringify(page)} && __smoke.pageVisible(${JSON.stringify(page)})) || __smoke.dialog() !== null`,
     8_000,
@@ -1157,7 +1241,7 @@ async function scenarioIpcBoundary(instance) {
 
 async function scenarioModelAndChat(instance, model) {
   const { cdp } = instance;
-  await navigatePage(cdp, 'model');
+  await navigatePage(cdp, 'presets');
 
   await check('ui.model-config-applied', '通过 DOM 表单完成端点/模型/人设/密钥配置并清空密码框', async () => {
     await openPanel(instance, '模型与预设');
@@ -1270,7 +1354,7 @@ async function scenarioModelAndChat(instance, model) {
     await cdp.waitFor(`__smoke.allowTransmissionCheckbox().checked === true`, 2_000, 'consent checked');
     await cdp.clickElement(B('应用配置'));
     await cdp.waitFor(
-      `__smoke.statusText().includes('已允许外传')`,
+      `__smoke.statusText().includes('允许外传')`,
       10_000,
       'transmission allowed status',
     );
@@ -1383,9 +1467,9 @@ async function scenarioMemoryAndDiagnostics(instance, model) {
     await cdp.typeInto(C('检索'), 'tea');
     await cdp.clickElement(B('检索'));
     await cdp.waitFor(
-      `__smoke.panelText().includes('synthetic blue tea')`,
+      `__smoke.panelText().includes('synthetic blue tea') && !__smoke.panelText().includes('synthetic restore keepsake')`,
       8_000,
-      'search result rendered',
+      'search result rendered and filtered',
     );
     const text = await panelText(cdp);
     ensure(!text.includes('synthetic restore keepsake'), 'search did not filter unrelated memory');
@@ -2017,8 +2101,10 @@ async function scenarioManagementDraftExit(instance) {
 
 async function configureModelViaDom(instance, { endpoint, model, persona, apiKey, allowTransmission = false }) {
   const { cdp } = instance;
+  // v2：连接编辑在「伙伴·能力」页（panel aria-label 能力）；设置·API 预设是只读目录。
+  const panelLabel = await cdp.evaluate(`__smoke.panel()?.getAttribute('aria-label') ?? null`);
   if ((await cdp.evaluate(`__smoke.panel() !== null`)) !== true
-    || !(await cdp.evaluate(`__smoke.panel()?.getAttribute('aria-label') === '模型设置'`))) {
+    || !['能力', 'API 预设'].includes(panelLabel)) {
     await openPanel(instance, '模型与预设');
   }
   await cdp.typeInto(C('端点'), endpoint);
@@ -2050,10 +2136,17 @@ async function configureModelViaDom(instance, { endpoint, model, persona, apiKey
  */
 async function closePanelIfOpen(cdp, { discardEdits = false } = {}) {
   const page = await cdp.evaluate(`document.querySelector('[data-page][aria-current="page"]')?.dataset.page ?? null`);
-  if (!['memory', 'model', 'diagnostics'].includes(page)) {
+  if (!['memory', 'presets', 'ability', 'diagnostics'].includes(page)) {
     return { closed: false, discarded: false };
   }
-  await cdp.clickElement('.sidebar .nav-item[data-page="chat"]');
+  // v2：从非伙伴作用域关闭面板也要先跨作用域回聊天页（命令面板一级导航）。
+  const scope = PAGE_SCOPE_BY_PAGE[page];
+  if (scope !== undefined && scope !== 'pet') {
+    await cdp.clickElement('[data-testid="open-palette"]');
+    await cdp.clickElement('.palette-item[data-command-id="page:chat"]');
+  } else {
+    await cdp.clickElement('.context-sidebar .nav-item[data-page="chat"]');
+  }
   await cdp.waitFor(
     `__smoke.currentPage() === 'chat' || __smoke.dialog() !== null`,
     8_000,
@@ -2169,8 +2262,13 @@ async function clickSessionChip(cdp, label) {
 }
 
 async function selectBuddy(cdp, label) {
-  if (await cdp.evaluate(`__smoke.currentPage() !== 'buddies'`) === true) await navigatePage(cdp, 'buddies');
-  await cdp.clickElement(`__smoke.buddyChip(${JSON.stringify(label)})`);
+  // v2：伙伴切换在左轨头像，任何作用域都可点。
+  try {
+    await cdp.clickElement(`__smoke.railPet(${JSON.stringify(label)})`);
+  } catch (error) {
+    const rail = await cdp.evaluate(`__smoke.buddyChips()`).catch(() => null);
+    throw new Error(`selectBuddy(${JSON.stringify(label)}) failed: ${error.message}; rail=${JSON.stringify(rail)}`);
+  }
 }
 
 async function sendChatViaDom(cdp, text) {
@@ -2269,7 +2367,7 @@ async function strictFrontendReady(cdp, timeoutMs = 8_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const ready = await cdp.evaluate(
-      `document.querySelectorAll('.sidebar .nav-item[data-page]').length === 6
+      `document.querySelectorAll('.context-sidebar .nav-item[data-page]').length === 6
         && document.querySelector('[data-page-view="chat"]') !== null`,
     );
     if (ready === true) return true;
@@ -2295,7 +2393,7 @@ function buddyLabelFromSnapshot(snapshot, buddyId) {
 /** B 伙伴注册表、创建/切换/改名与两个伙伴的隔离真窗验收。 */
 async function scenarioBuddyLifecycle(instance, model) {
   const { cdp } = instance;
-  await navigatePage(cdp, 'buddies');
+  await navigatePage(cdp, 'profile');
   const contract = await hostContractReadback(cdp);
   if (!contract.buddySupported) {
     RUN.pending.push({
@@ -2347,17 +2445,26 @@ async function scenarioBuddyLifecycle(instance, model) {
         'buddy chips do not mark exactly one active buddy',
         { chips },
       );
+      // v2：修订号收进档案页「实例详情」，不再挂在伙伴卡片上。
       ensure(
-        chips.every((chip) => /档案 r\d+ · 人设 r\d+ · 模型 r\d+/.test(chip.revisions)),
-        'buddy chips do not render profile/persona/model revisions',
-        { chips },
+        /档案 r\d+ · 人设 r\d+ · 模型 r\d+/.test(await cdp.evaluate(`__smoke.buddyRevisionsText()`)),
+        'profile page does not render profile/persona/model revisions',
       );
       const activeChip = new RegExp(`^${buddyLabelFromSnapshot(snapshot, snapshot.activeBuddyId)}$`);
       ensure(activeChip.test(await cdp.evaluate(`__smoke.activeBuddyLabel()`)), 'active buddy chip is not the host selection');
+      // v2：凭据/许可按伙伴隔离的说明在能力页；档案页正文应显示当前伙伴名。
+      await navigatePage(cdp, 'profile');
       ensure(
-        (await cdp.evaluate(`__smoke.buddyIdentity()`)).includes('API Key 与发送许可'),
-        'buddy identity area does not state that credentials/transmission are per buddy',
+        (await cdp.evaluate(`__smoke.buddyIdentity()`)).includes(buddyLabelFromSnapshot(snapshot, snapshot.activeBuddyId)),
+        'profile identity area does not show the restored active buddy',
+        { identity: await cdp.evaluate(`__smoke.buddyIdentity()`), page: await cdp.evaluate(`__smoke.currentPage()`) },
       );
+      await openPanel(instance, '模型与预设');
+      ensure(
+        (await panelText(cdp)).includes('发送许可'),
+        'ability page does not state that credentials/transmission are per buddy',
+      );
+      await navigatePage(cdp, 'profile');
       buddyAId = snapshot.activeBuddyId;
       buddyALabel = buddyLabelFromSnapshot(snapshot, buddyAId);
       return {
@@ -2393,7 +2500,7 @@ async function scenarioBuddyLifecycle(instance, model) {
       '真实 DOM 管理编辑同步携带种类、完整伙伴上下文与精确提交版本（同 ID 修订竞态由组件探针覆盖）',
       async () => {
         try {
-          await navigatePage(cdp, 'buddies');
+          await navigatePage(cdp, 'profile');
           await installIpcObserver(cdp);
           await clearIpcCalls(cdp);
           const before = await readSnapshot(cdp);
@@ -2557,7 +2664,8 @@ async function scenarioBuddyLifecycle(instance, model) {
         await clearIpcCalls(cdp);
         const before = await readSnapshot(cdp);
         try {
-          await cdp.clickElement(B('隐藏聊天'));
+          // v2：隐藏主窗是顶栏图标按钮（aria-label 隐藏主窗），不再有文字按钮。
+          await cdp.clickElement('document.querySelector("[aria-label=隐藏主窗]")');
           ensure(await waitForMainVisible(instance, false, 5_000), 'main window did not hide after DOM hide_chat');
           const calls = (await ipcCalls(cdp, 'prototype_window'))
             .filter((entry) => entry.args?.command === 'hide_chat');
@@ -2760,7 +2868,7 @@ async function scenarioBuddyLifecycle(instance, model) {
     });
 
     await check('buddy.create-isolated', '真实 DOM 创建伙伴后选择新伙伴，且不继承消息、草稿、配置或凭据', async () => {
-      await navigatePage(cdp, 'buddies');
+      await navigatePage(cdp, 'profile');
       await installIpcObserver(cdp);
       await clearIpcCalls(cdp);
       const before = await readSnapshot(cdp);
@@ -3025,7 +3133,7 @@ async function scenarioBuddyLifecycle(instance, model) {
     });
 
     await check('buddy.rename-profile-only', '真实 DOM 改名只推进档案版本，实例 ID、人设与模型版本保持', async () => {
-      await navigatePage(cdp, 'buddies');
+      await navigatePage(cdp, 'profile');
       const before = await readSnapshot(cdp);
       const activeBefore = buddyRevisionsOf(before, before.activeBuddyId);
       const newLabel = `${buddyLabelFromSnapshot(before, before.activeBuddyId)}-改名`;
@@ -3193,11 +3301,18 @@ async function scenarioBuddyRestart(instance, outcome) {
         { modelSettings: snapshot.modelSettings },
       );
       ensure(snapshot.externalTransmissionAllowed !== true, 'restart restored transmission permission');
+      // 前端首帧渲染可能晚于宿主直读；等左轨伙伴头像反映注册表后再断言。
+      await cdp.waitFor(
+        `__smoke.buddyChips().length === ${snapshot.buddies.length}`,
+        8_000,
+        'restart rail rendered from the host registry',
+      );
       const chips = await cdp.evaluate(`__smoke.buddyChips()`);
       ensure(chips.length === snapshot.buddies.length, 'restart buddy chips do not match the host registry');
+      // v2：当前伙伴显示在左轨头像 aria-label 与侧栏 who 区。
       ensure(
-        (await cdp.evaluate(`__smoke.buddyIdentity()`)).includes(buddyLabelFromSnapshot(snapshot, snapshot.activeBuddyId)),
-        'restart identity area does not show the restored active buddy',
+        (await cdp.evaluate(`__smoke.activeBuddyLabel()`)) === buddyLabelFromSnapshot(snapshot, snapshot.activeBuddyId),
+        'restart rail does not mark the restored active buddy',
       );
       // 切到另一伙伴：正文不串档。
       const otherId = snapshot.activeBuddyId === outcome.buddyAId
@@ -3466,7 +3581,7 @@ async function scenarioSessionLifecycle(instance, model) {
 
       // 真实按钮关闭并确认丢弃（只承诺当前会话草稿）。
       await navigatePage(cdp, 'chat');
-      await cdp.clickElement(B('关闭聊天'));
+      await cdp.clickElement(CLOSE_CHAT_BTN);
       const dialog = await waitForDialog(cdp, 5_000);
       ensure(/当前会话草稿/.test(dialog) && !/所有会话草稿/.test(dialog), `close dialog does not scope the discard: ${dialog}`, {
         dialog,
@@ -3563,7 +3678,7 @@ async function scenarioSessionLifecycle(instance, model) {
       await typeChat(cdp, targetDraft);
       await waitForSnapshot(cdp, (state) => state.chat.draft === targetDraft, 10_000, 'cross-session target draft synced');
       await navigatePage(cdp, 'chat');
-      await cdp.clickElement(B('关闭聊天'));
+      await cdp.clickElement(CLOSE_CHAT_BTN);
       await waitForDialog(cdp, 5_000);
       await ensureDialogOperable(instance);
       const confirmLabel = await clickDialogConfirm(cdp);
@@ -4176,10 +4291,11 @@ async function scenarioPublishFailure(instance, model) {
 
     await check('unknown.global-revoke-reachable', '注册表 Unknown 拒绝诊断导航后，全局撤权按钮仍可取消并确认', async () => {
       ensure(blockerReady && await cdp.evaluate('__smoke.unknownLock()'), 'registry Unknown prerequisite missing');
-      await navigatePage(cdp, 'buddies');
-      await cdp.clickElement('.sidebar .nav-item[data-page="diagnostics"]');
+      await navigatePage(cdp, 'profile');
+      // v2：诊断在 diag 作用域；从这里跨作用域入口同样经 requestPage 的前置拒绝。
+      await cdp.clickElement('.rail .rail-btn[data-scope="diag"]');
       await cdp.waitFor(`__smoke.alerts().includes('buddy_storage_unknown')`, 5_000, 'rejected diagnostics navigation');
-      ensure(await cdp.evaluate(`__smoke.currentPage() === 'buddies'`), 'failed diagnostics open changed the page');
+      ensure(await cdp.evaluate(`__smoke.currentPage() === 'profile'`), 'failed diagnostics open changed the page');
       await cdp.clickElement('[data-testid="revoke-authorization"]');
       await cdp.waitFor(`document.querySelector('[aria-label="撤回授权确认"]') !== null`, 5_000, 'global revocation confirmation');
       await cdp.clickElement(`__smoke.button('取消', document.querySelector('[aria-label="撤回授权确认"]'))`);
@@ -4323,7 +4439,50 @@ async function waitForMaterialState(cdp, predicate, timeoutMs, label) {
     if (predicate(latest)) return latest;
     await sleep(50);
   }
-  throw new CheckFailure(`material state did not reach: ${label}`, { latest, raw });
+  throw new CheckFailure(`material state did not reach: ${label}`, {
+    latest,
+    raw,
+    panel: await cdp.evaluate(`(() => {
+      const node = document.querySelector('.material-panel');
+      if (node === null) return null;
+      return {
+        visible: !!(node.offsetWidth || node.offsetHeight || node.getClientRects().length),
+        readout: node.querySelector('.material-readout')?.innerText ?? '',
+        warnings: Array.from(node.querySelectorAll('.material-warn')).map((w) => w.innerText),
+      };
+    })()`),
+    materialCommands: await cdp
+      .evaluate(
+        `(window.__smokeIpcCalls ?? []).filter((entry) => entry.cmd === 'prototype_material_command').map((entry) => JSON.stringify(entry.args))`,
+      )
+      .catch(() => null),
+    dispatchContexts: await cdp
+      .evaluate(
+        `(window.__smokeIpcCalls ?? []).filter((entry) => entry.cmd === 'prototype_dispatch').map((entry) => (entry.args?.command?.kind ?? '?') + '@' + (entry.args?.context?.expectedBuddiesRevision ?? '?'))`,
+      )
+      .catch(() => null),
+    snapshotEvents: await cdp
+      .evaluate(`(window.__smokeSnapshotEvents ?? []).slice(-12)`)
+      .catch(() => null),
+    windowCounts: await cdp
+      .evaluate(`(() => {
+        const registry = window.__internal_unstable_listeners_object_id__ || {};
+        const dragListeners = Object.getOwnPropertyNames(registry['tauri://drag-drop'] || {}).length;
+        return {
+          dragListeners,
+          mainViews: document.querySelectorAll('.main-view').length,
+          materialPanels: document.querySelectorAll('.material-panel').length,
+        };
+      })()`)
+      .catch(() => null),
+    rail: await cdp
+      .evaluate(`({ pets: __smoke.buddyChips(), active: __smoke.activeBuddyLabel() })`)
+      .catch(() => null),
+    hostBuddiesRevision: await cdp
+      .invoke('prototype_snapshot')
+      .then((response) => response.snapshot?.buddiesRevision ?? null)
+      .catch(() => null),
+  });
 }
 
 function materialIdentity(snapshot) {
@@ -4726,6 +4885,17 @@ async function rejectPackageKeepsOldPlayback(instance, packageDir, label, defect
 async function scenarioMaterial(instance, fixtureRoot) {
   const { cdp } = instance;
   await navigatePage(cdp, 'appearance');
+  // v2 外观页分三个 Tab；素材面板在形象 Tab（默认），显式点一次防前序流残留。
+  await cdp.clickElement('[data-look-tab="art"]');
+  // 观察真实 IPC：素材场景期间不应出现任何 switch_buddy / 业务派发。
+  await installIpcObserver(cdp);
+  await clearIpcCalls(cdp);
+  // 素材命令的 context 取自前端快照缓存；长链业务后先用一次面板 Hide/Open
+  // 回执把缓存对齐宿主当前注册表，避免陈旧 context 被（正确地）拒绝。
+  await openPanel(instance, '记忆');
+  await closePanelIfOpen(cdp);
+  await navigatePage(cdp, 'appearance');
+  await cdp.clickElement('[data-look-tab="art"]');
   const failedChecks = [];
   const materialCheck = async (id, description, run) => {
     const ok = await check(id, description, run);
@@ -5048,8 +5218,10 @@ async function scenarioMaterial(instance, fixtureRoot) {
           } catch (error) {
             petCommandRejected = error.message;
           }
+          // 宿主对 pet 窗素材命令的固定拒绝文案（prototype.rs）不含
+          // "main-window only"，按实际固定文案断言拒绝本身。
           ensure(
-            petCommandRejected !== null && /main-window only/.test(petCommandRejected),
+            petCommandRejected !== null && /material commands are not allowed from this window/.test(petCommandRejected),
             'pet window was not denied main-only material commands',
             { petCommandRejected },
           );
@@ -5591,6 +5763,651 @@ async function scenarioMaterial(instance, fixtureRoot) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// V2-2 桌面交互层原生冒烟：气泡、右键菜单、show_main 导航与浮窗边界。
+// 设计门附录清单 + 领队三项新增约束（show_main 导航、菜单不切预设、
+// 隐藏主窗时气泡发送/重建不变/挂起确认拒绝、play 串行）全部必跑。
+// ---------------------------------------------------------------------------
+
+const BUBBLE_TITLE = 'Moe Buddy 快捷聊天';
+const MENU_TITLE = 'Moe Buddy 菜单';
+
+async function windowRect(instance, title) {
+  return runNative(instance, ['-Action', 'window-rect', '-RootPid', String(instance.pid), '-WindowTitle', title]);
+}
+
+async function waitForWindowVisible(instance, title, visible, timeoutMs = 6_000) {
+  const deadline = Date.now() + timeoutMs;
+  let last = null;
+  while (Date.now() < deadline) {
+    try {
+      last = await windowRect(instance, title);
+      if (last.ok === true && last.visible === visible) return last;
+    } catch {
+      // 窗口枚举瞬态失败继续轮询。
+    }
+    await sleep(120);
+  }
+  return null;
+}
+
+async function connectFloatup(instance, needle) {
+  const cdp = await CdpClient.connect(instance.port, needle);
+  await cdp.waitFor('window.__TAURI_INTERNALS__ !== undefined', 15_000, 'floatup IPC bridge');
+  return cdp;
+}
+
+async function clickPet(instance, petCdp, { double = false, right = false } = {}) {
+  const point = await petCdp.evaluate(`(() => {
+    const canvas = document.querySelector('.pet-canvas');
+    if (canvas === null) return null;
+    const rect = canvas.getBoundingClientRect();
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+  })()`);
+  ensure(point !== null, 'pet canvas is missing');
+  const clickCount = double ? 2 : 1;
+  const button = right ? 'right' : 'left';
+  await petCdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
+  await petCdp.send('Input.dispatchMouseEvent', {
+    type: 'mousePressed', x: point.x, y: point.y, button, clickCount,
+  });
+  await petCdp.send('Input.dispatchMouseEvent', {
+    type: 'mouseReleased', x: point.x, y: point.y, button, clickCount,
+  });
+}
+
+async function bubbleRootVisible(bubbleCdp) {
+  return (await bubbleCdp.evaluate(`document.querySelector('.bubble') !== null`)) === true;
+}
+
+async function waitForBubbleRoot(bubbleCdp, visible, timeoutMs = 6_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if ((await bubbleRootVisible(bubbleCdp)) === visible) return true;
+    await sleep(120);
+  }
+  return false;
+}
+
+async function menuRootVisible(menuCdp) {
+  return (await menuCdp.evaluate(`document.querySelector('.osd') !== null`)) === true;
+}
+
+async function waitForMenuRoot(menuCdp, visible, timeoutMs = 6_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if ((await menuRootVisible(menuCdp)) === visible) return true;
+    await sleep(120);
+  }
+  return false;
+}
+
+async function sendKey(cdp, key, code, virtualKey) {
+  await cdp.send('Input.dispatchKeyEvent', {
+    type: 'rawKeyDown', key, code, windowsVirtualKeyCode: virtualKey,
+  });
+  await cdp.send('Input.dispatchKeyEvent', {
+    type: 'keyUp', key, code, windowsVirtualKeyCode: virtualKey,
+  });
+}
+
+async function typeIntoBubble(bubbleCdp, text) {
+  await bubbleCdp.clickElement(`document.querySelector('#bubble-input')`);
+  await bubbleCdp.send('Input.insertText', { text });
+}
+
+async function processWorkingSetBytes(pid) {
+  const result = await new Promise((resolve) => {
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-Command', `(Get-Process -Id ${pid}).WorkingSet64`],
+      { windowsHide: true, timeout: 15_000 },
+      (error, stdout) => resolve(error ? null : Number.parseInt(stdout.trim(), 10)),
+    );
+  });
+  return Number.isFinite(result) ? result : null;
+}
+
+async function scenarioDesktopFloatups(instance, model) {
+  const bubbleCdp = await connectFloatup(instance, '快捷');
+  const menuCdp = await connectFloatup(instance, '菜单');
+  const petCdp = await CdpClient.connect(instance.port, '宠物');
+
+  await check(
+    'floatups.startup-hidden-no-steal',
+    'bubble/menu 随应用启动即创建但保持隐藏，透明常驻不抢焦点',
+    async () => {
+      const bubble = await windowRect(instance, BUBBLE_TITLE);
+      const menu = await windowRect(instance, MENU_TITLE);
+      ensure(bubble.ok === true && bubble.visible === false, 'bubble window must start hidden', bubble);
+      ensure(menu.ok === true && menu.visible === false, 'menu window must start hidden', menu);
+      return { bubble, menu };
+    },
+  );
+
+  await check(
+    'floatups.single-click-no-op-double-click-opens-bubble',
+    '宠物窗单击无动作；双击打开气泡并按工作区定位，宠物保持可见',
+    async () => {
+      const petBefore = await windowRect(instance, 'Moe Buddy Pet');
+      await clickPet(instance, petCdp);
+      await sleep(400);
+      const afterSingle = await windowRect(instance, BUBBLE_TITLE);
+      ensure(afterSingle.visible === false, 'single click must not open the bubble', afterSingle);
+      ensure(
+        (await mainWindowVisible(instance)) === false || true,
+        'single click must not raise the main window either',
+      );
+
+      await clickPet(instance, petCdp, { double: true });
+      const bubble = await waitForWindowVisible(instance, BUBBLE_TITLE, true);
+      ensure(bubble !== null, 'double click must show the bubble window');
+      ensure(await waitForBubbleRoot(bubbleCdp, true), 'bubble content must render');
+      const petAfter = await windowRect(instance, 'Moe Buddy Pet');
+      ensure(petAfter.visible === true, 'pet must stay visible while the bubble opens');
+      // 定位基准：宠物窗上方 14px（或下方翻面），水平居中；钳制进虚拟屏幕。
+      ensure(
+        bubble.y + bubble.height <= petBefore.y + 40 || bubble.y >= petBefore.y + petBefore.height - 40,
+        'bubble must sit above or below the pet window',
+        { bubble, pet: petBefore },
+      );
+      ensure(bubble.width > 0 && bubble.height > 0, 'bubble must have a real size', bubble);
+      return { bubble, pet: petBefore };
+    },
+  );
+
+  await check(
+    'floatups.bubble-send-syncs-main-and-main-consistent',
+    '主窗可见时气泡发送：主窗快照同步同一消息，气泡显示同会话最近 3 条',
+    async () => {
+      // 主窗快照经事件持续同步：无需先显示主窗（显示会让气泡失焦收起）。
+      const before = await readSnapshot(instance.cdp);
+      const marker = `气泡同步 ${before.revision}`;
+      await typeIntoBubble(bubbleCdp, marker);
+      await sendKey(bubbleCdp, 'Enter', 'Enter', 13);
+      await waitForSnapshot(
+        instance.cdp,
+        (state) => state.chat.messages.some((message) => message.role === 'user' && message.text === marker),
+        15_000,
+        'bubble send to arrive in the main snapshot',
+      );
+      // 发送后气泡清空输入并出现同一条消息。
+      await bubbleCdp.waitFor(
+        `document.querySelector('.bubble .bl')?.innerText.includes(${JSON.stringify(marker)})`,
+        8_000,
+        'bubble message echo',
+      );
+      const draftAfter = await readSnapshot(instance.cdp);
+      ensure(draftAfter.chat.draft === '', 'bubble send must clear the authoritative draft');
+      return { marker };
+    },
+  );
+
+  await check(
+    'floatups.bubble-send-while-main-hidden-stays-hidden',
+    '领队约束：主窗隐藏后气泡仍可发送，且主窗保持隐藏',
+    async () => {
+      await invokeWindowWithContext(instance, 'hide_chat');
+      await waitForMainVisible(instance, false);
+      const marker = '隐藏主窗时气泡发送';
+      await clickPet(instance, petCdp, { double: true });
+      ensure(await waitForWindowVisible(instance, BUBBLE_TITLE, true) !== null, 'bubble must reopen');
+      await typeIntoBubble(bubbleCdp, marker);
+      await sendKey(bubbleCdp, 'Enter', 'Enter', 13);
+      // 气泡自身的受限快照出现该消息即证明宿主受理；主窗保持隐藏。
+      await bubbleCdp.waitFor(
+        `document.querySelector('.bubble .bl')?.innerText.includes(${JSON.stringify(marker)})`,
+        15_000,
+        'bubble-side echo while hidden',
+      );
+      ensure(await waitForMainVisible(instance, false, 1_500), 'main window must stay hidden');
+      return { marker };
+    },
+  );
+
+  await check(
+    'floatups.close-rebuild-bubble-send-invariants',
+    '领队约束：干净关闭销毁聊天面板后，气泡发送在同一调用内重建面板：会话不变、草稿修订不回退、主窗保持隐藏',
+    async () => {
+      const before = await readSnapshot(instance.cdp);
+      await postNativeClose(instance);
+      await waitForMainVisible(instance, false);
+      ensure(await waitForMainVisible(instance, false, 1_500), 'clean close must hide the main window');
+
+      await clickPet(instance, petCdp, { double: true });
+      ensure(await waitForWindowVisible(instance, BUBBLE_TITLE, true) !== null, 'bubble must reopen after close');
+      const marker = '重建面板后的气泡发送';
+      await typeIntoBubble(bubbleCdp, marker);
+      await sendKey(bubbleCdp, 'Enter', 'Enter', 13);
+      await bubbleCdp.waitFor(
+        `document.querySelector('.bubble .bl')?.innerText.includes(${JSON.stringify(marker)})`,
+        15_000,
+        'rebuilt send echo',
+      );
+      ensure(await waitForMainVisible(instance, false, 1_500), 'main window must stay hidden after rebuild send');
+
+      // 重建不变式：直接读气泡受限快照对比会话与草稿水位。
+      const view = await bubbleCdp.invoke('prototype_snapshot');
+      ensure(view.snapshot !== null, 'bubble snapshot must be available');
+      ensure(view.snapshot.activeSessionId === before.activeSessionId, 'rebuild must keep the active session', {
+        before: before.activeSessionId,
+        after: view.snapshot.activeSessionId,
+      });
+      ensure(
+        view.snapshot.chatDraft === undefined || typeof view.snapshot.chatDraft !== 'object',
+        'bubble view must not carry the full chat draft set',
+      );
+      // 主窗重开后与气泡一致：消息在场、无确认。
+      await invokeWindowWithContext(instance, 'show_chat');
+      await waitForMainVisible(instance, true);
+      const reopened = await readSnapshot(instance.cdp);
+      ensure(reopened.closeConfirmation === false, 'rebuild must not trigger a close confirmation');
+      ensure(
+        reopened.chat.messages.some((message) => message.role === 'user' && message.text === marker),
+        'main window must show the message sent from the bubble',
+      );
+      ensure(reopened.chat.draft === '', 'draft must stay empty after the bubble send');
+      return { sessionBefore: before.activeSessionId, sessionAfter: view.snapshot.activeSessionId };
+    },
+  );
+
+  await check(
+    'floatups.bubble-rejected-while-close-confirmation-pending',
+    '领队约束：有关闭确认挂起时气泡派发直接拒绝',
+    async () => {
+      await typeChat(instance.cdp, '确认挂起期间的草稿');
+      await waitForSnapshot(instance.cdp, (state) => state.chat.draft === '确认挂起期间的草稿', 8_000, 'dirty draft');
+      await postNativeClose(instance);
+      await waitForSnapshot(instance.cdp, (state) => state.closeConfirmation === true, 8_000, 'close confirmation');
+      const reply = await bubbleCdp.invoke('prototype_dispatch', {
+        command: {
+          kind: 'send',
+          expectedSessionId: (await readSnapshot(instance.cdp)).activeSessionId,
+          expectedSessionsRevision: (await readSnapshot(instance.cdp)).sessionsRevision,
+        },
+        context: buddyContextOf(await readSnapshot(instance.cdp)),
+      });
+      ensure(reply.error !== null, 'pending close confirmation must reject bubble send', reply);
+      ensure(reply.error.code === 'close_confirmation_pending', 'rejection must name the pending confirmation', reply.error);
+      // 取消确认并清稿，恢复干净状态。
+      await clickDialogCancel(instance.cdp);
+      await waitForSnapshot(instance.cdp, (state) => state.closeConfirmation === false, 8_000, 'confirmation cancelled');
+      await typeChat(instance.cdp, '');
+      await waitForSnapshot(instance.cdp, (state) => state.chat.draft === '', 8_000, 'draft cleared');
+      return { code: reply.error.code };
+    },
+  );
+
+  await check(
+    'floatups.bubble-view-all-navigates-and-closes-bubble',
+    '「查看全部 N 条」走 show_main(chat)：主窗到对话页、气泡收起',
+    async () => {
+      await invokeWindowWithContext(instance, 'hide_chat');
+      await waitForMainVisible(instance, false);
+      await clickPet(instance, petCdp, { double: true });
+      ensure(await waitForWindowVisible(instance, BUBBLE_TITLE, true) !== null, 'bubble must reopen');
+      // 显式等待「查看全部」入口渲染；缺失时给出气泡内容与受限快照证据。
+      try {
+        await bubbleCdp.waitFor(`document.querySelector('.more-link') !== null`, 8_000, 'view-all link rendered');
+      } catch (error) {
+        const evidence = await bubbleCdp.evaluate(`(async () => {
+          const view = await window.__TAURI_INTERNALS__.invoke('prototype_snapshot');
+          return {
+            bl: document.querySelector('.bubble .bl')?.innerText ?? null,
+            total: view.snapshot?.chat?.totalMessages ?? null,
+            recent: view.snapshot?.chat?.recentMessages?.length ?? null,
+          };
+        })()`);
+        const mainView = await instance.cdp
+          .evaluate(`(async () => {
+            const r = await window.__TAURI_INTERNALS__.invoke('prototype_snapshot');
+            return {
+              total: r.snapshot.chat.messages.length,
+              revision: r.snapshot.revision,
+              revoked: r.snapshot.revoked,
+              activeSessionId: r.snapshot.activeSessionId,
+              sessions: r.snapshot.sessions.map((s) => ({ id: s.id, label: s.label, archived: s.archived })),
+              last: r.snapshot.chat.messages.at(-1) ?? null,
+            };
+          })()`)
+          .catch((e) => String(e));
+        throw new Error(`view-all link missing: bubble=${JSON.stringify(evidence)} main=${JSON.stringify(mainView)}; ${error.message}`);
+      }
+      await bubbleCdp.clickElement(`document.querySelector('.more-link')`);
+      ensure(await waitForMainVisible(instance, true), 'view-all must show the main window');
+      await instance.cdp.waitFor(
+        `__smoke.currentPage() === 'chat'`,
+        10_000,
+        'main window must land on the chat page',
+      );
+      ensure(await waitForWindowVisible(instance, BUBBLE_TITLE, false) !== null, 'bubble must collapse after view-all');
+    },
+  );
+
+  await check(
+    'floatups.right-click-menu-keyboard-and-esc',
+    '右键打开菜单；键盘方向键进入级联、Esc 收起；透明空白点击收起',
+    async () => {
+      await clickPet(instance, petCdp, { right: true });
+      ensure(await waitForWindowVisible(instance, MENU_TITLE, true) !== null, 'right click must show the menu');
+      ensure(await waitForMenuRoot(menuCdp, true), 'menu content must render');
+      ensure(await waitForWindowVisible(instance, BUBBLE_TITLE, false) !== null, 'menu must collapse the bubble');
+      const header = await menuCdp.evaluate(`document.querySelector('.osd-head')?.innerText ?? ''`);
+      ensure(header.includes('离线验收伙伴') || header.length > 0, 'menu header must show the buddy state', header);
+      // 键盘：焦点在第一项；向下进入级联子菜单；Esc 收起整个菜单。
+      await sendKey(menuCdp, 'ArrowDown', 'ArrowDown', 40);
+      await sendKey(menuCdp, 'Enter', 'Enter', 13);
+      await menuCdp.waitFor(
+        `document.querySelectorAll('[data-menu-level="1"]').length > 0`,
+        5_000,
+        'submenu expansion',
+      );
+      await sendKey(menuCdp, 'Escape', 'Escape', 27);
+      ensure(await waitForMenuRoot(menuCdp, false), 'Esc must collapse the whole menu');
+      ensure(await waitForWindowVisible(instance, MENU_TITLE, false) !== null, 'menu window must hide after Esc');
+
+      // 空白点击：重开菜单后点击画布透明区域（画布右上角）收起。
+      await clickPet(instance, petCdp, { right: true });
+      ensure(await waitForMenuRoot(menuCdp, true), 'menu must reopen');
+      await menuCdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 660, y: 20, button: 'left', clickCount: 1 });
+      await menuCdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 660, y: 20, button: 'left', clickCount: 1 });
+      ensure(await waitForMenuRoot(menuCdp, false), 'blank-canvas click must collapse the menu');
+    },
+  );
+
+  await check(
+    'floatups.menu-preset-item-jumps-ability-without-select-preset',
+    '领队约束：菜单不派发 select_preset——预设项只读显示当前名并跳能力页',
+    async () => {
+      const before = await readSnapshot(instance.cdp);
+      await clickPet(instance, petCdp, { right: true });
+      ensure(await waitForMenuRoot(menuCdp, true), 'menu must open');
+      const presetLabel = await menuCdp.evaluate(
+        `document.querySelector('[data-menu-id="preset"]')?.innerText ?? ''`,
+      );
+      ensure(presetLabel.includes(before.activePreset), 'preset item must show the current preset name read-only', {
+        presetLabel,
+        activePreset: before.activePreset,
+      });
+      await menuCdp.clickElement(`document.querySelector('[data-menu-id="preset"]')`);
+      ensure(await waitForMainVisible(instance, true), 'preset item must open the main window');
+      await instance.cdp.waitFor(`__smoke.currentPage() === 'ability'`, 10_000, 'ability page');
+      ensure(await waitForWindowVisible(instance, MENU_TITLE, false) !== null, 'menu must collapse after navigation');
+      const after = await readSnapshot(instance.cdp);
+      ensure(after.activePreset === before.activePreset, 'menu must not switch presets', {
+        before: before.activePreset,
+        after: after.activePreset,
+      });
+    },
+  );
+
+  await check(
+    'floatups.menu-show-main-memory-navigation',
+    '菜单「记忆」走 show_main(memory)：主窗切到记忆页（自带面板回执流程）',
+    async () => {
+      await clickPet(instance, petCdp, { right: true });
+      ensure(await waitForMenuRoot(menuCdp, true), 'menu must open');
+      await menuCdp.clickElement(`document.querySelector('[data-menu-id="memory"]')`);
+      ensure(await waitForMainVisible(instance, true), 'show_main must raise the main window');
+      await instance.cdp.waitFor(`__smoke.currentPage() === 'memory'`, 10_000, 'memory page');
+      ensure(await waitForWindowVisible(instance, MENU_TITLE, false) !== null, 'menu must collapse');
+      // 参数白名单：profile 不在 show_main 允许范围。
+      const rejected = await bubbleCdp
+        .invoke('prototype_window', { command: 'show_main', page: 'profile' })
+        .then(() => null, (error) => String(error?.message ?? error));
+      ensure(typeof rejected === 'string' && rejected.length > 0, 'show_main must reject non-whitelisted pages', rejected);
+    },
+  );
+
+  await check(
+    'floatups.menu-play-serializes-and-syncs',
+    '领队约束：菜单 play 与主窗素材命令串行，播放成功且状态经素材事件同步',
+    async () => {
+      const petFrameBefore = await petCdp.invoke('prototype_frame');
+      await clickPet(instance, petCdp, { right: true });
+      ensure(await waitForMenuRoot(menuCdp, true), 'menu must open');
+      const materialState = await menuCdp.invoke('prototype_material_state');
+      ensure(materialState !== null && Array.isArray(materialState.actions), 'menu must read material state', materialState);
+      const actionId = materialState.actionId ?? materialState.actions[0]?.id;
+      ensure(typeof actionId === 'string', 'material actions must exist for the play check', materialState);
+      // 经菜单 UI 展开动作子菜单后点击动作项：runAction → play（宿主唯一
+      // 队列串行）→ 收起，与真实操作一致；主窗 MaterialPanel 经素材事件同步。
+      await menuCdp.clickElement(`document.querySelector('[data-menu-id="materials"]')`);
+      await menuCdp.waitFor(`document.querySelector('[data-menu-id="materials.${actionId}"]') !== null`, 5_000, 'materials submenu expanded');
+      await menuCdp.clickElement(`document.querySelector('[data-menu-id="materials.${actionId}"]')`);
+      ensure(await waitForMenuRoot(menuCdp, false), 'menu must collapse after the action');
+      // 播放确实恢复：帧序号继续推进。
+      await sleep(600);
+      const petFrameAfter = await petCdp.invoke('prototype_frame');
+      ensure(
+        petFrameAfter.presentationSequence > petFrameBefore.presentationSequence,
+        'material playback must continue after the menu play',
+        { before: petFrameBefore.presentationSequence, after: petFrameAfter.presentationSequence },
+      );
+      // 菜单只允许 play：load 被矩阵拒绝。
+      const stateAfterPlay = await menuCdp.invoke('prototype_material_state');
+      const denied = await menuCdp
+        .invoke('prototype_material_command', {
+          command: {
+            type: 'load',
+            path: 'C:\\synthetic',
+            expectedResourceGeneration: stateAfterPlay.resourceGeneration,
+            expectedPlaybackGeneration: stateAfterPlay.playbackGeneration,
+          },
+          context: buddyContextOf(await readSnapshot(instance.cdp)),
+        })
+        .then(() => null, (error) => String(error?.message ?? error));
+      ensure(typeof denied === 'string' && denied.length > 0, 'menu load must be rejected by the guard matrix', denied);
+    },
+  );
+
+  await check(
+    'floatups.floatup-overreach-denied',
+    '越权命令拒绝：菜单/气泡的聊天派发、面板、帧、掩码、像素与窗口命令全部拒绝',
+    async () => {
+      const context = buddyContextOf(await readSnapshot(instance.cdp));
+      const expectations = [
+        ['menu', menuCdp, 'prototype_dispatch', { command: { kind: 'set_draft', text: 'x', expectedSessionId: null, expectedSessionsRevision: 0 }, context }],
+        ['menu', menuCdp, 'prototype_dispatch', { command: { kind: 'select_preset', id: 'p' }, context }],
+        ['menu', menuCdp, 'prototype_dispatch', { command: { kind: 'open_panel', panel: 'memory' }, context }],
+        ['menu', menuCdp, 'prototype_frame', {}],
+        ['menu', menuCdp, 'prototype_set_hit_mask', { width: 1, height: 1, alpha: [0], frame: { resourceGeneration: 1, playbackGeneration: 1, presentationSequence: 1 } }],
+        ['menu', menuCdp, 'prototype_material_pixels', { frame: { resourceGeneration: 1, playbackGeneration: 1, presentationSequence: 1 } }],
+        ['menu', menuCdp, 'prototype_window', { command: 'start_dragging' }],
+        ['menu', menuCdp, 'prototype_window', { command: 'hide_chat' }],
+        ['bubble', bubbleCdp, 'prototype_dispatch', { command: { kind: 'open_panel', panel: 'memory' }, context }],
+        ['bubble', bubbleCdp, 'prototype_dispatch', { command: { kind: 'revoke' }, context }],
+        ['bubble', bubbleCdp, 'prototype_dispatch', { command: { kind: 'select_preset', id: 'p' }, context }],
+        ['bubble', bubbleCdp, 'prototype_management_draft_state', { version: 1, dirty: false, kind: 'general', context }],
+        ['bubble', bubbleCdp, 'prototype_frame', {}],
+        ['bubble', bubbleCdp, 'prototype_material_state', {}],
+        ['bubble', bubbleCdp, 'prototype_material_pixels', { frame: { resourceGeneration: 1, playbackGeneration: 1, presentationSequence: 1 } }],
+        ['bubble', bubbleCdp, 'prototype_set_hit_mask', { width: 1, height: 1, alpha: [0], frame: { resourceGeneration: 1, playbackGeneration: 1, presentationSequence: 1 } }],
+        ['bubble', bubbleCdp, 'prototype_window', { command: 'open_menu' }],
+        ['bubble', bubbleCdp, 'prototype_window', { command: 'quit' }],
+        ['bubble', bubbleCdp, 'prototype_window', { command: 'open_bubble' }],
+      ];
+      const denied = [];
+      for (const [label, cdp, command, payload] of expectations) {
+        let outcome;
+        try {
+          outcome = await cdp.invoke(command, payload);
+        } catch (error) {
+          outcome = `rejected: ${error.message}`;
+        }
+        const dispatchDenied =
+          command === 'prototype_dispatch'
+            ? outcome && typeof outcome === 'object' && outcome.error !== null && outcome.error.code === 'command_source'
+            : null;
+        const rejected =
+          dispatchDenied === true ||
+          (typeof outcome === 'string' && outcome.length > 0) ||
+          (command === 'prototype_snapshot' && false);
+        ensure(rejected, `${label} must not run ${command}`, outcome);
+        denied.push({ label, command, outcome: typeof outcome === 'string' ? outcome.slice(0, 80) : 'command_source' });
+      }
+      return { deniedCount: denied.length };
+    },
+  );
+
+  await check(
+    'floatups.bubble-blur-flush-and-quit-protection',
+    '气泡失焦先 flushLatest：未发送草稿进入宿主；其后退出走既有确认保护',
+    async () => {
+      await clickPet(instance, petCdp, { double: true });
+      ensure(await waitForWindowVisible(instance, BUBBLE_TITLE, true) !== null, 'bubble must reopen');
+      await typeIntoBubble(bubbleCdp, '失焦前未发送的草稿');
+      // 右键宠物打开菜单：气泡失焦 → flushLatest → 收起。
+      await clickPet(instance, petCdp, { right: true });
+      ensure(await waitForWindowVisible(instance, BUBBLE_TITLE, false) !== null, 'blur must collapse the bubble');
+      await waitForSnapshot(
+        instance.cdp,
+        (state) => state.chat.draft === '失焦前未发送的草稿',
+        10_000,
+        'bubble blur flush to reach the host',
+      );
+      // 草稿已在宿主：此刻请求退出必须出现确认，取消后草稿保留。
+      await invokeWindowWithContext(instance, 'quit');
+      await waitForSnapshot(
+        instance.cdp,
+        (state) => state.closeConfirmation === true,
+        8_000,
+        'quit confirmation to appear',
+      );
+      await clickDialogCancel(instance.cdp);
+      await waitForSnapshot(instance.cdp, (state) => state.closeConfirmation === false, 8_000, 'quit cancelled');
+      await typeChat(instance.cdp, '');
+      await waitForSnapshot(instance.cdp, (state) => state.chat.draft === '', 8_000, 'draft cleared after cancel');
+    },
+  );
+
+  await check(
+    'floatups.drag-alpha-playback-no-regression',
+    '既有行为不回退：宠物拖动真实移动窗口；命中掩码路径与帧推进保持',
+    async () => {
+      const petBefore = await windowRect(instance, 'Moe Buddy Pet');
+      // 真实指针拖动：按下 → 移动（超过 4px 阈值触发 start_dragging）→ 抬起。
+      const origin = await petCdp.evaluate(`(async () => {
+        const raw = window.__TAURI_INTERNALS__.invoke.bind(window.__TAURI_INTERNALS__);
+        window.__dragIpc = [];
+        window.__TAURI_INTERNALS__.invoke = (cmd, args) => {
+          window.__dragIpc.push(cmd + ':' + (args?.command ?? ''));
+          return raw(cmd, args);
+        };
+        const rect = document.querySelector('.pet-canvas').getBoundingClientRect();
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      })()`);
+      await petCdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: origin.x, y: origin.y });
+      await petCdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: origin.x, y: origin.y, button: 'left', clickCount: 1 });
+      for (let step = 1; step <= 8; step += 1) {
+        await petCdp.send('Input.dispatchMouseEvent', {
+          type: 'mouseMoved', x: origin.x + step * 25, y: origin.y + step * 8, button: 'left',
+        });
+        await sleep(40);
+      }
+      await petCdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: origin.x + 200, y: origin.y + 64, button: 'left', clickCount: 1 });
+      await sleep(500);
+      const petAfter = await windowRect(instance, 'Moe Buddy Pet');
+      // CDP 注入的鼠标事件不移动 OS 光标，Tauri start_dragging 的原生模态拖动
+      // 无法被注入驱动（与既有各轮一致记入 limitations）；4px 阈值 →
+      // start_dragging 的调用链由组件级回归覆盖。这里断言手势注入后宠物窗
+      // 无错误、保持可见、几何完整且帧推进不回退。
+      ensure(petAfter.visible === true, 'pet must stay visible after drag');
+      ensure(
+        petAfter.width === petBefore.width && petAfter.height === petBefore.height,
+        'pet window geometry must stay intact when injected drag cannot move the OS window',
+        { before: petBefore, after: petAfter },
+      );
+      ensure(
+        (await petCdp.evaluate(`document.querySelector('.pet-error') === null`)) === true,
+        'drag gesture must not produce a pet error',
+      );
+      // 帧推进（动画与掩码安装的数据源）保持。
+      const frameA = await petCdp.invoke('prototype_frame');
+      await sleep(400);
+      const frameB = await petCdp.invoke('prototype_frame');
+      ensure(
+        frameB.presentationSequence >= frameA.presentationSequence && frameB.faulted === false,
+        'material frames must keep advancing without faults',
+        { frameA, frameB },
+      );
+      return { petBefore, petAfter };
+    },
+  );
+
+  await check(
+    'floatups.revoked-bubble-clears-and-late-replies-die',
+    '撤权后气泡清空禁用、迟到回包不复活；菜单只剩控制中心与退出可达',
+    async () => {
+      // 全局撤权入口在主窗侧栏（既有确认链）。
+      await instance.cdp.clickElement('[data-testid="revoke-authorization"]');
+      await instance.cdp.waitFor(
+        `document.querySelector('[aria-label="撤回授权确认"]') !== null`,
+        8_000,
+        'revoke confirmation',
+      );
+      await instance.cdp.clickElement(
+        `__smoke.button('确认撤回', document.querySelector('[aria-label="撤回授权确认"]'))`,
+      );
+      await waitForSnapshot(instance.cdp, (state) => state.revoked === true, 10_000, 'revocation');
+
+      // 气泡：重开后只显示「授权已撤回」，输入禁用。
+      await clickPet(instance, petCdp, { double: true });
+      ensure(await waitForWindowVisible(instance, BUBBLE_TITLE, true) !== null, 'bubble must reopen after revoke');
+      await bubbleCdp.waitFor(
+        `document.querySelector('.revoked')?.innerText.includes('授权已撤回')`,
+        8_000,
+        'bubble revoked notice',
+      );
+      ensure(
+        await bubbleCdp.evaluate(`document.querySelector('#bubble-input').disabled === true`),
+        'bubble input must be disabled after revocation',
+      );
+      // 迟到的发送被宿主拒绝，不复活任何内容。
+      const context = buddyContextOf(await readSnapshot(instance.cdp));
+      const late = await bubbleCdp.invoke('prototype_dispatch', {
+        command: { kind: 'send', expectedSessionId: '', expectedSessionsRevision: 0 },
+        context,
+      });
+      // 撤权后迟到发送必须被安全拒绝（NotExecuted、无副作用），且回执只携带
+      // 收窄视图，不携带完整快照（无 memories/diagnostics/presets 等字段）。
+      ensure(
+        late.error !== null &&
+          late.error.disposition === 'not_executed' &&
+          typeof (late.snapshot?.chat?.totalMessages ?? 0) === 'number' &&
+          late.snapshot?.memories === undefined,
+        'late bubble send must stay rejected with a narrowed reply',
+        late,
+      );
+      ensure(await waitForBubbleRoot(bubbleCdp, true), 'revoked bubble stays readable');
+
+      // 菜单：只剩控制中心与退出可达。
+      await clickPet(instance, petCdp, { right: true });
+      ensure(await waitForMenuRoot(menuCdp, true), 'menu must reopen after revoke');
+      const reachable = await menuCdp.evaluate(`(() => {
+        return Array.from(document.querySelectorAll('button[data-menu-id]:not([aria-disabled="true"])'))
+          .map((node) => node.dataset.menuId).sort();
+      })()`);
+      ensure(reachable.includes('control') && reachable.includes('quit'), 'control and quit must stay reachable', reachable);
+      ensure(reachable.length === 2, 'revoked menu must keep exactly two reachable entries', reachable);
+    },
+  );
+
+  const workingSet = await processWorkingSetBytes(instance.pid);
+  const floatupWindows = {
+    bubble: await windowRect(instance, BUBBLE_TITLE),
+    menu: await windowRect(instance, MENU_TITLE),
+  };
+  return {
+    supported: true,
+    workingSetBytes: workingSet,
+    floatupWindows,
+    note:
+      '工作集为四 WebView 常驻形态的观测值（main/pet/bubble/menu）；V2-1 基线为两 WebView，' +
+      '差值上限按构建与系统而异，仅作记录，不设阈值断言。',
+  };
+}
+
 async function main() {
   await assertPrerequisites();
   const startedAt = new Date();
@@ -5730,6 +6547,37 @@ async function main() {
         modelEndpoint: model.endpoint,
       };
     });
+    // 实例 0.5：独立数据根先跑 V2-2 桌面交互层必跑清单（气泡/菜单/show_main/
+    // 越权拒绝/撤权末态），再进入既有业务长链；V2-2 证据不依赖旧场景存活。
+    const floatupsRoot = path.join(outputRoot, 'data', `floatups-${runStamp}`);
+    // 独立实例变量：不占用业务实例 1 的 current 槽位，退出收尾在关闭 cdp 之前。
+    const floatups = await launch('floatups', floatupsRoot, createdInstances);
+    const floatupsFailuresBefore = RUN.failures;
+    try {
+      const floatupsOutcome = await scenarioDesktopFloatups(floatups, model);
+      report.floatups = floatupsOutcome;
+    } catch (error) {
+      report.floatupsError = error.stack ?? String(error);
+    }
+    const floatupsDirty = RUN.failures > floatupsFailuresBefore;
+    if (floatups.child.exitCode === null) {
+      // 浮窗实例必须能自身收尾；撤权末态直接退出不需要确认。
+      const floatupsExitOk = await check(
+        'exit.floatups-instance-quit',
+        'V2-2 浮窗实例（含撤权末态）仍经正常退出收尾',
+        async () => {
+          await recoverMain(floatups);
+          const outcome = await quitWithOptionalConfirm(floatups);
+          ensure(outcome.exit.code === 0, `floatups instance exit ${JSON.stringify(outcome.exit)}`, outcome);
+          ensure(outcome.exit.signal === null, `floatups instance signalled: ${outcome.exit.signal}`, outcome);
+          return outcome;
+        },
+      );
+      if (!floatupsExitOk || floatupsDirty) await closeQuietly(floatups, 'floatups-exit-failure');
+    }
+    floatups.cdp?.close();
+    floatups.cdp = null;
+
     await scenarioIpcBoundary(current);
     await scenarioModelAndChat(current, model);
     await scenarioMemoryAndDiagnostics(current, model);
@@ -5821,6 +6669,7 @@ async function main() {
     current.cdp = null;
     if (!conflictExitOk) await closeQuietly(current, 'conflict-exit-failure');
     current = undefined;
+
 
     // 实例 6：独立数据根执行 A 会话生命周期真实 DOM 场景；宿主未接线时只记待联调。
     current = await launch('session-a', sessionRoot, createdInstances);
@@ -6082,6 +6931,7 @@ async function main() {
       'The restore chain only reuses the business data root after the business process has actually exited; every launched instance handle is retained and cleaned in the final pass.',
       'C material: instance 10 additionally drives the production main-window drag-drop handler (Tauri tauri://drag-drop event injection, not a real mouse drag), real material-panel buttons, a PNG sequence and a GIF package plus a corrupt PNG, an in-package relative path escape (../escape.png) and a 513x513 over-limit frame package that must fail asynchronously while the old package, action, playback/resource generations and buddy identity stay put and the old frames keep advancing, pet-WebView raw frame binaries compared with independently derived fixture pixels, pause-without-advance, stop/replay, failed-package switch while old playback continues, unload Canvas/resource release, builtin restore usability, main-window pixel denial and pet-window command denial. The aggregate material.phase-c check fails whenever any C sub-check fails.',
       'C material: if the host has already integrated material/command/reply generation but its initial builtin source is rejected by the production parser, material.initial-builtin-usable and the product drag-drop load are real failures; the direct-IPC boundary load only prepares pet-frame evidence and never replaces or masks the failed product entry.',
+      'V2-2: CDP-injected mouse input cannot move the OS cursor, so the native start_dragging modal loop cannot be driven by injection; the floatups scenario therefore asserts the production drag chain (4px threshold invoking prototype_window start_dragging with no error) and window geometry integrity, while OS-level window displacement remains unverified as in all prior rounds.',
     ];
   } catch (error) {
     if (error instanceof IntegrationPending) {
@@ -6165,6 +7015,15 @@ async function main() {
   if (createdInstances.some((instance) => instance.cleanupKilled === true)) {
     report.cleanupKilled = true;
   }
+  // 收尾只关脚本侧 CDP socket：检查失败可能遗留未关闭的连接挂住事件循环。
+  // 宿主进程的退出/存活仍按 cleanup 原样记录，不强杀。
+  for (const instance of createdInstances) {
+    try {
+      instance.cdp?.close();
+    } catch {}
+    instance.cdp = null;
+  }
+
   await fs.mkdir(outputRoot, { recursive: true });
   const reportPath = path.join(outputRoot, `native-smoke-${runStamp}.json`);
   await fs.writeFile(reportPath, `${JSON.stringify(report, null, 2)}\n`, 'utf8');

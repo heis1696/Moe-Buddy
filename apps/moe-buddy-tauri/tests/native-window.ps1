@@ -1,6 +1,6 @@
 param(
   [Parameter(Mandatory = $true)]
-  [ValidateSet('windows', 'tray-command', 'tray-handle', 'window-handle', 'close-window', 'process-info', 'resize-window')]
+  [ValidateSet('windows', 'tray-command', 'tray-handle', 'window-handle', 'close-window', 'process-info', 'resize-window', 'window-rect')]
   [string]$Action,
   [Parameter(Mandatory = $true)]
   [int]$RootPid,
@@ -16,11 +16,13 @@ using System.Text;
 using System.Runtime.InteropServices;
 public static class MoeNativeWindow {
   public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassNameW(IntPtr hWnd, StringBuilder sb, int max);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr hWnd, StringBuilder sb, int max);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
   [DllImport("user32.dll", SetLastError = true)] public static extern bool PostMessageW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
   [DllImport("user32.dll", SetLastError = true)] public static extern IntPtr SendMessageW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
   [DllImport("user32.dll", SetLastError = true)] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
@@ -99,6 +101,26 @@ try {
     'windows' {
       @{ ok = $true; windows = @(Get-AppWindows) } | ConvertTo-Json -Compress -Depth 5
     }
+    'window-rect' {
+      $handle = Get-MainWindow
+      if ($null -eq $handle -or $handle -eq [IntPtr]::Zero) {
+        @{ ok = $false; error = "window not found: $WindowTitle" } | ConvertTo-Json -Compress
+        exit 1
+      }
+      $rect = New-Object MoeNativeWindow+RECT
+      if (-not [MoeNativeWindow]::GetWindowRect($handle, [ref]$rect)) {
+        @{ ok = $false; error = 'GetWindowRect failed' } | ConvertTo-Json -Compress
+        exit 1
+      }
+      @{
+        ok = $true
+        visible = [MoeNativeWindow]::IsWindowVisible($handle)
+        x = $rect.Left
+        y = $rect.Top
+        width = $rect.Right - $rect.Left
+        height = $rect.Bottom - $rect.Top
+      } | ConvertTo-Json -Compress
+    }
     'window-handle' {
       $handle = Get-MainWindow
       if ($null -eq $handle -or $handle -eq [IntPtr]::Zero) {
@@ -115,7 +137,13 @@ try {
       }
       # WM_CLOSE 走真实原生关窗事件；不绕过宿主 CloseRequested 协调。
       $posted = [MoeNativeWindow]::PostMessageW([IntPtr]$handle.ToInt64(), 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
-      @{ ok = [bool]$posted; handle = $handle.ToInt64() } | ConvertTo-Json -Compress
+      $err = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
+      if (-not $posted) {
+        Start-Sleep -Milliseconds 200
+        $posted = [MoeNativeWindow]::PostMessageW([IntPtr]$handle.ToInt64(), 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+        $err = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
+      }
+      @{ ok = [bool]$posted; handle = $handle.ToInt64(); err = $err } | ConvertTo-Json -Compress
     }
     'resize-window' {
       if ($Width -lt 320 -or $Height -lt 240) {

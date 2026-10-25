@@ -13,7 +13,7 @@ const {
   confirmCloseCommand,
   confirmManagementDiscardCommand,
   deleteMemoryCommand,
-  dispatchSourceAllowed,
+  dispatchCommandAllowed,
   hideChatCommand,
   hidePanelCommand,
   newSessionCommand,
@@ -27,6 +27,8 @@ const {
   sendCommand,
   sessionLifecycleAllowed,
   setDraftCommand,
+  showMainPageAllowed,
+  snapshotSourceAllowed,
   switchSessionCommand,
   updateMemoryCommand,
   windowCommandAllowed,
@@ -85,7 +87,7 @@ test('dispatch 命令负载保持 { kind, ... } 形状', () => {
   assert.deepEqual(revokeCommand(), { kind: 'revoke' });
 });
 
-test('prototype_window 接受完整冻结命令集，包含 show_pet/hide_pet', () => {
+test('prototype_window 接受完整冻结命令集，包含 V2-2 浮窗子命令', () => {
   assert.deepEqual(WINDOW_COMMANDS, [
     'show_chat',
     'hide_chat',
@@ -94,12 +96,15 @@ test('prototype_window 接受完整冻结命令集，包含 show_pet/hide_pet', 
     'toggle_pause',
     'start_dragging',
     'quit',
+    'open_bubble',
+    'open_menu',
+    'close_self',
+    'show_main',
   ]);
   assert.deepEqual(IPC_CONTRACT.windowContextCommands, ['show_chat', 'hide_chat', 'quit']);
   // 纯呈现命令保持不带 context。
   for (const command of ['show_pet', 'hide_pet', 'toggle_pause']) {
     assert.deepEqual(windowCommandPayload(command, 'main'), { command });
-    assert.deepEqual(windowCommandPayload(command, 'pet'), { command });
   }
   // 主窗上下文命令必须携带发起时捕获的完整伙伴上下文，缺上下文明确拒绝。
   const expectation = { expectedBuddyId: 'buddy-a', expectedBuddiesRevision: 9 };
@@ -114,14 +119,41 @@ test('prototype_window 接受完整冻结命令集，包含 show_pet/hide_pet', 
       command,
     );
   }
-  // 宠物窗只保留 show_chat 聚焦，不携带伙伴上下文。
+  // 宠物窗只保留 show_chat 与拖动/浮窗入口，不携带伙伴上下文；
+  // 旧矩阵允许 pet 请求 show_pet/hide_pet，但宿主从未接受（prototype_window
+  // 只放行 pet 的 show_chat）；V2-2 起前端矩阵与宿主对齐，越权请求在本地拒绝。
   assert.deepEqual(windowCommandPayload('show_chat', 'pet'), { command: 'show_chat' });
   assert.deepEqual(windowCommandPayload('show_chat', 'pet', expectation), {
     command: 'show_chat',
   });
+  assert.deepEqual(windowCommandPayload('toggle_pause', 'pet'), { command: 'toggle_pause' });
+  assert.throws(() => windowCommandPayload('show_pet', 'pet'), /cannot run/);
+  assert.throws(() => windowCommandPayload('hide_pet', 'pet'), /cannot run/);
   // 宠物窗不得隐藏聊天或退出应用。
-  assert.throws(() => windowCommandPayload('hide_chat', 'pet'), /pet window/);
-  assert.throws(() => windowCommandPayload('quit', 'pet'), /pet window/);
+  assert.throws(() => windowCommandPayload('hide_chat', 'pet'), /cannot run/);
+  assert.throws(() => windowCommandPayload('quit', 'pet'), /cannot run/);
+  // 菜单退出不带自报上下文：宿主从最新快照取伙伴上下文（与托盘同款）。
+  assert.deepEqual(windowCommandPayload('quit', 'menu'), { command: 'quit' });
+  assert.deepEqual(windowCommandPayload('quit', 'menu', expectation), { command: 'quit' });
+  // show_main 必须携带白名单页面；open_menu 可携带宠物窗内锚点。
+  assert.deepEqual(windowCommandPayload('show_main', 'bubble', undefined, { page: 'chat' }), {
+    command: 'show_main',
+    page: 'chat',
+  });
+  assert.deepEqual(windowCommandPayload('show_main', 'menu', undefined, { page: 'ability' }), {
+    command: 'show_main',
+    page: 'ability',
+  });
+  assert.throws(() => windowCommandPayload('show_main', 'menu'), /cannot run/);
+  assert.throws(
+    () => windowCommandPayload('show_main', 'menu', undefined, { page: 'profile' }),
+    /cannot run/,
+  );
+  assert.deepEqual(
+    windowCommandPayload('open_menu', 'pet', undefined, { anchor: { x: 12, y: 34 } }),
+    { command: 'open_menu', anchor: { x: 12, y: 34 } },
+  );
+  assert.deepEqual(windowCommandPayload('open_menu', 'pet'), { command: 'open_menu' });
   // 负载复制捕获值，后续外部修改不污染已构造的命令。
   const captured = { expectedBuddyId: 'buddy-a', expectedBuddiesRevision: 9 };
   const payload = windowCommandPayload('hide_chat', 'main', captured);
@@ -132,26 +164,79 @@ test('prototype_window 接受完整冻结命令集，包含 show_pet/hide_pet', 
   });
 });
 
-test('show/hide/pause 两窗均可，拖动仅 pet，退出与隐藏聊天仅 main', () => {
+test('窗口命令矩阵按「标签×子命令×参数」默认拒绝', () => {
   for (const command of ['show_chat', 'show_pet', 'hide_pet', 'toggle_pause']) {
     assert.equal(windowCommandAllowed('main', command), true, command);
-    assert.equal(windowCommandAllowed('pet', command), true, command);
   }
   assert.equal(windowCommandAllowed('main', 'hide_chat'), true);
-  assert.equal(windowCommandAllowed('pet', 'hide_chat'), false);
-  assert.equal(windowCommandAllowed('pet', 'start_dragging'), true);
   assert.equal(windowCommandAllowed('main', 'start_dragging'), false);
   assert.equal(windowCommandAllowed('main', 'quit'), true);
+  // 宠物窗保留 show_chat/toggle_pause/start_dragging 与 V2-2 浮窗入口；
+  // show_pet/hide_pet 从旧矩阵移除：宿主从未接受过这两个 pet 请求。
+  assert.equal(windowCommandAllowed('pet', 'show_chat'), true);
+  assert.equal(windowCommandAllowed('pet', 'toggle_pause'), true);
+  assert.equal(windowCommandAllowed('pet', 'start_dragging'), true);
+  assert.equal(windowCommandAllowed('pet', 'open_bubble'), true);
+  assert.equal(windowCommandAllowed('pet', 'open_menu'), true);
+  assert.equal(windowCommandAllowed('pet', 'show_pet'), false);
+  assert.equal(windowCommandAllowed('pet', 'hide_pet'), false);
+  assert.equal(windowCommandAllowed('pet', 'hide_chat'), false);
   assert.equal(windowCommandAllowed('pet', 'quit'), false);
+  // 气泡：只读、写草稿发送、显示主窗与关闭自身；不能开面板或隐藏宠物。
+  assert.equal(windowCommandAllowed('bubble', 'show_chat'), true);
+  assert.equal(windowCommandAllowed('bubble', 'close_self'), true);
+  assert.equal(windowCommandAllowed('bubble', 'show_main'), false);
+  assert.equal(windowCommandAllowed('bubble', 'show_main', 'chat'), true);
+  assert.equal(windowCommandAllowed('bubble', 'hide_pet'), false);
+  assert.equal(windowCommandAllowed('bubble', 'open_bubble'), false);
+  assert.equal(windowCommandAllowed('bubble', 'open_menu'), false);
+  // 菜单：无拖动、无隐藏聊天；导航走 show_main。
+  for (const command of [
+    'show_chat',
+    'hide_pet',
+    'toggle_pause',
+    'quit',
+    'close_self',
+    'open_bubble',
+  ]) {
+    assert.equal(windowCommandAllowed('menu', command), true, command);
+  }
+  assert.equal(windowCommandAllowed('menu', 'show_main', 'memory'), true);
+  assert.equal(windowCommandAllowed('menu', 'start_dragging'), false);
+  assert.equal(windowCommandAllowed('menu', 'hide_chat'), false);
+  // 未注册标签一律拒绝。
   assert.equal(windowCommandAllowed('settings', 'show_chat'), false);
   assert.equal(windowCommandAllowed(null, 'show_chat'), false);
+  // 参数与子命令绑定：只有 show_main 接受页面参数。
+  assert.equal(windowCommandAllowed('pet', 'start_dragging', 'chat'), false);
+  assert.equal(windowCommandAllowed('bubble', 'show_main', 'chat'), true);
+  assert.equal(windowCommandAllowed('bubble', 'show_main', 'studio'), false);
+  assert.equal(showMainPageAllowed('chat'), true);
+  assert.equal(showMainPageAllowed('memory'), true);
+  assert.equal(showMainPageAllowed('ability'), true);
+  assert.equal(showMainPageAllowed('studio'), false);
 });
 
-test('快照读取与聊天派发仅 main 来源', () => {
-  assert.equal(dispatchSourceAllowed('main'), true);
-  assert.equal(dispatchSourceAllowed('pet'), false);
-  assert.equal(dispatchSourceAllowed('settings'), false);
-  assert.equal(dispatchSourceAllowed(null), false);
+test('快照读取与聊天派发按「标签×命令」收口', () => {
+  // 快照：main 完整，bubble/menu 只拿受限视图；其余标签拒绝。
+  assert.equal(snapshotSourceAllowed('main'), true);
+  assert.equal(snapshotSourceAllowed('bubble'), true);
+  assert.equal(snapshotSourceAllowed('menu'), true);
+  assert.equal(snapshotSourceAllowed('pet'), false);
+  assert.equal(snapshotSourceAllowed('settings'), false);
+  assert.equal(snapshotSourceAllowed(null), false);
+  // 派发：main 全量；bubble 仅 set_draft/send；菜单没有任何业务派发命令。
+  assert.equal(dispatchCommandAllowed('main', { kind: 'send', expectedSessionId: null, expectedSessionsRevision: 0 }), true);
+  assert.equal(dispatchCommandAllowed('main', { kind: 'revoke' }), true);
+  assert.equal(dispatchCommandAllowed('bubble', { kind: 'set_draft', text: 'x', expectedSessionId: null, expectedSessionsRevision: 0 }), true);
+  assert.equal(dispatchCommandAllowed('bubble', { kind: 'send', expectedSessionId: null, expectedSessionsRevision: 0 }), true);
+  assert.equal(dispatchCommandAllowed('bubble', { kind: 'open_panel', panel: 'memory' }), false);
+  assert.equal(dispatchCommandAllowed('bubble', { kind: 'revoke' }), false);
+  assert.equal(dispatchCommandAllowed('menu', { kind: 'open_panel', panel: 'memory' }), false);
+  assert.equal(dispatchCommandAllowed('menu', { kind: 'select_preset', id: 'p' }), false);
+  assert.equal(dispatchCommandAllowed('menu', { kind: 'set_draft', text: 'x', expectedSessionId: null, expectedSessionsRevision: 0 }), false);
+  assert.equal(dispatchCommandAllowed('pet', { kind: 'send', expectedSessionId: null, expectedSessionsRevision: 0 }), false);
+  assert.equal(dispatchCommandAllowed(null, { kind: 'send', expectedSessionId: null, expectedSessionsRevision: 0 }), false);
 });
 
 test('同一 index.html 仅 main/pet 分流，其他 label 不猜测', () => {

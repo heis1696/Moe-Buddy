@@ -1,5 +1,333 @@
 # 审核与验收
 
+## 前端 v2 重构 V2-5 收尾与验收（2026-10-25，队长自验，待领队终审）
+
+清理：迁移后失去引用的旧样式删除 4 项 29 行（`.micro`、`.section-label` 及 `::after`、`.consent-status`、`--sidebar` 别名），每项附全仓引用为零证据；`tokens.css` 六个无 `var()` 引用的令牌按「照搬预览基线」定位保留、去留待领队裁定，`--shadow-raised` 因被组件契约测试断言保留。`apps/moe-buddy-tauri/README.md` 更新为 v2 现状：四窗口（main/pet/bubble/menu，尺寸与守卫）、五作用域十五页（registry 为唯一事实源）、V2-3 只读/编辑形态（含领队两处修正）、主题仅本次运行且跨窗中继未批、冒烟构建顺序教训（先 npm run build 再 cargo build，调试构建编译期嵌入 dist）、三个截图脚本用法。完整原生冒烟：队员侧 101/101（12 实例零强杀，menu-play 抖动未复现），队长在合入后的主工作区按正确顺序复跑亦 **101/101**。逐页比对：真实应用 68 张（两尺寸×浅深×17 页面状态）＋预览侧 73 张＋**73 对并排图**与差异说明在队员任务记录 `target/v2-screens/v25-2026-10-25T10-08-30-888Z/`；七类差异（合成数据 vs 空态、菜单无心情精力计、预设只读跳转、档案页人设只读、无「让伙伴改改」、主题色相随伙伴、头像首字母）全部为方案与裁定授权的差异，无布局破损或令牌漂移。便携包：队员侧 `releases/Moe-Buddy-0.1.0-windows-x64-20261025-183533.zip`（SHA-256 3acf98b1…d315）；队长在主工作区按同一脚本重打 **`releases/Moe-Buddy-0.1.0-windows-x64-20261025-184325.zip`（SHA-256 4b8c5895921e34a2e2d7466d78d46933a196a2e3adad7de35c246b7d9c031fa4，含 .sha256 边车）**，临时解压运行 portable-smoke 全过：两次无参数启动退出码 0、草稿取消保留/确认丢弃、同一数据根重启身份保持且已确认草稿不复活、五作用域导航与十五页容器断言、默认数据根零写入（LOCALAPPDATA 指向意外目录断言通过）、包内无测试 data。验证门：typecheck、node:test 371/371、生产构建、完整冒烟、portable-smoke、check-docs、git diff --check 在队员侧与队长侧全部通过。时序敏感备注：menu-play「未收起」历史一次、便携冒烟「返回对话页」曾在队长并发 cargo 构建时连续三次超时、空闲复跑即过——**冒烟与打包验证应在空闲机器执行**（构建顺序注意事项已在 README，负载敏感教训记入本节）。待领队终审项：tokens 六令牌去留、跨窗主题中继三条提案选型、osd.header 白名单取舍、伙伴缺省色相派生方式、portable-smoke 新增断言保留与否。
+
+## 前端 v2 重构 V2-4 外观、主题与动作页（2026-10-25，队长自验，待领队审核）
+
+按方案完成：新建 `src/core/theme.ts` 唯一主题模块（`moe-buddy/theme@1` 白名单与预览 THEME_KEYS 一致、范围校验、拒绝未知字段、8 KiB 上限、48×48 饱和度加权取色、浓淡 0.35–1.2、近乎无彩色退化 0.15、导入导出往返与 diff 纯函数）；「外观与主题」页三 Tab（形象＝MaterialPanel 语义不变且隐藏拒拖放；主题＝自动取色或手动色相浓淡＋实时预览；主题代码＝逐输入校验、指名字段错误并禁用应用、Blob 导出 `<伙伴名>.moetheme`、input file 导入，零新增 IPC）；`.themed` 作用域只注入主窗根节点 `--h/--cm`，切换伙伴平滑过渡并遵守 prefers-reduced-motion，深浅色沿用 V2-1 机制；主题仅会话级 Map 不落盘、界面写明、撤权清场；提议 diff 卡片仅组件＋夹具、生产无发起入口；「动作」页片段卡片网格（数据来自 requestMaterialState 冻结投影，阶段/帧数契约未供处明示不虚构）、播放/暂停/停止复用既有命令、状态绑定只读空态＋工作台入口；动画工作台空态「编辑动作图需 A3 阶段」。**折叠完成 V2-1 遗留**：native-smoke 旧六页业务实例全量迁移到五作用域导航（断言等价迁移、多处等待条件加强），完整原生冒烟 **101/101 全绿、12 实例全部正常退出、无强杀**。随轮修复既有根因缺陷：`materialContext` 冻结 computed 读非响应式 getter 导致伙伴上下文停在 rev 1（宿主正确拒绝 `buddy_context_stale`），改为读响应式快照 ref；左轨点击当前伙伴头像返回伙伴作用域（预览既有行为，纯呈现导航）。
+
+证据：队员侧 vue-tsc 通过、node:test **371/371**（基线 342＋29：theme 14 项覆盖未知字段/越界/体积上限/无彩色退化/往返，v2Theme 15 项含作用域隔离回归）、构建通过、冒烟报告在队员任务记录 `target/native-smoke/native-smoke-2026-10-25T09-22-52-812Z.json`；截图 20 张（两尺寸×浅深×五页）在 `target/v2-screens/v24-2026-10-25T09-27-03-294Z/`。队长在独立 worktree 复跑 371/371 与构建全绿、抽查 theme.ts 契约常量与 `.themed` 根节点注入，合入主工作区后组合复验 371/371、diff --check 干净；组合态完整原生冒烟由队长重跑四轮：前两轮失败于 material.phase-c，根因是队长侧调试宿主二进制未重嵌 V2-4 前端（Tauri 调试构建在编译期嵌入 dist，冒烟前须先 `npm run build` 再 `cargo build`，属队长验证环境问题、非代码缺陷，此时检查数仅 84）；重嵌后首轮 `floatups.menu-play-serializes-and-syncs` 出现一次「动作后菜单未收起」失败（该检查在 V2-2/V2-4 脚本间零改动，历史唯一一次），复跑 **101/101 全绿、12 实例全部正常退出、无强杀**（报告 `target/native-smoke/native-smoke-2026-10-25T09-45-11-851Z.json`）。menu-play 单次抖动如实记录，若 V2-5 打包冒烟复现则单独排查收起时序。未改 src-tauri、未加包、未动 docs。
+
+待领队过目：①**跨窗口主题限制**——宠物窗/气泡/菜单为独立 WebView，CSS 变量无法跨窗传播，本阶段主题只在主窗生效；队员提出三条最小宿主中继提案（易失主题态上报 / **定向 `prototype://theme` 事件下发（队员推荐，负载仅 hue+chroma，与 V2-2 定向事件模式一致）** / 打开事件携带），未擅改 src-tauri，请裁定是否授权及选型；②`osd.header` 白名单取 name/preset/status/paused，未收预览默认的 mood/energy（心情/精力属暂停阶段）；③伙伴缺省色相由 buddyId 的 FNV 哈希稳定派生（未编辑也能看到切换过渡），或改统一默认值请定夺；④「素材首帧取色」受 `requestMaterialPixels` 仅 pet 窗限制，落在本地文件/内置形象渲染路径，素材帧像素需上述中继；⑤v2Shell 合成守卫移除 `moetheme` 标记（现为真实导出扩展名）并补「改改」发起按钮守卫，净强度不降；⑥pet 素材命令拒绝文案正则对齐宿主固定文案（原 `/main-window only/` 宿主从未实现，拒绝语义不变）。
+
+## 前端 v2 重构 V2-2 桌面交互层（2026-10-25，队长自验，待领队审核）
+
+按设计门裁定完成：`tauri.conf.json` 配置声明 `bubble`（330×360）与 `menu`（680×560），初始隐藏、不抢焦点，能力文件仅事件监听、零 core:window 权限；守卫改为「标签×子命令×参数」矩阵——标签取自 Tauri 可信调用上下文、默认拒绝、`prototype_frame` 补守卫、menu 零业务派发、`open_panel` 移出菜单白名单；`prototype_window` 新增 `show_main`(仅 chat/memory/ability)/`open_bubble`/`open_menu`/`close_self`，宿主显示主窗并定向发导航事件、主窗走自己的 Hide/Open 回执切页；菜单不派发 `select_preset`，只读显示当前预设名并跳能力页；`prototype_snapshot` 与派发回执按窗口输出受限视图（Rust 返回前过滤）；气泡发送最小前置为同一次 Rust 调用内重建聊天面板（不显示不聚焦主窗、挂起确认直接拒绝、重建后会话与草稿修订不变有测试）；菜单 play 经唯一 worker 队列与主窗素材命令串行、完成后素材事件同步主窗；定位按目标显示器工作区与 DPI（含负坐标、多屏）、菜单方向打开时确定展示期稳定、透明空白首击收起；PetView 单击无动作/双击开气泡/右键与 Shift+F10 开菜单，拖动、alpha 命中掩码、素材播放零回退；BubbleView 显示当前会话最近 3 条＋「查看全部 N 条」走 show_main(chat) 并关气泡、Enter 发送/Shift+Enter 换行/Esc 关闭/组字不发/失焦先 flush、撤权清空禁用、Unknown 不重发；choice 模式（数字键直选、12 秒收起、与聊天/菜单互斥、结果绑定请求 ID 拒收迟到、夹具入口生产构建排除）；同一份草稿两个编辑入口以宿主拒绝为准、本地保留文本不自动覆盖。
+
+证据：队员侧 vue-tsc 通过、node:test **335/335**（基线 312＋23 新增）、workspace fmt/clippy/test/build/doc 全过（**1422 项**、宿主 105＝93 既有＋12 新增）、原生冒烟 **18 实例全过 0 失败**（设计门 16 项清单全 PASS，含隐藏主窗时气泡发送主窗保持隐藏、关闭重建不变式、挂起确认拒绝、19 组越权拒绝、菜单不切预设、play 串行、撤权清场与迟到回包拒收），报告在队员任务记录 `target/native-smoke/native-smoke-2026-10-25T05-59-59-476Z.json`；四 WebView 常驻 WorkingSet 约 44 MiB（未设阈值，供基线对照）。队长在独立 worktree 复跑 fmt/clippy/宿主 105 项/前端 335 项全绿，与 V2-3 合入主工作区后组合复验 **342/342**、workspace **1422/0**、生产构建与 Rustdoc 通过、check-docs 与 diff --check 通过；组合态原生冒烟未由队长重跑（以队员实例证据为准，V2-5 全量真窗验收兜底，如实记录）。截图在队员任务记录 `target/v2-screens/v22-2026-10-25T05-59-31-078Z/`。
+
+待领队过目：①`open_bubble` 的 `PrepareChatPanel` 打开前置——已批准「派发前置」的同机制扩展（聊天面板被关窗销毁后，气泡打开时需重建才能读到历史投影），不同意则撤除该前置；②菜单状态头暂用共享令牌默认色相，伙伴主题对象待 V2-4 接入；③pet 的 `show_pet`/`hide_pet` 前端矩阵从「允许」对齐为「本地拒绝」（宿主从未接受过，三条测试改写已注明理由）；④气泡 Unknown 解锁条件为「快照显示草稿已清空且该消息入库」，不重发任何命令；⑤既有全套原生冒烟的业务实例 1 仍卡在旧六页导航选择器（V2-1 遗留缺口；计划 V2-1 节本要求同步更新冒烟脚本选择器），已折叠进 V2-4 一并迁移后跑通全量冒烟；⑥多屏与混合 DPI、真实 IME 组字、OS 级拖动位移未验（与既往口径一致，组件级回归覆盖调用链）。
+
+## 前端 v2 重构 V2-3 API 预设下沉（2026-10-25，队长自验，待领队审核）
+
+按方案 b 与领队两处修正完成：「设置 › API 预设」改为只读目录（端点、模型、Key 状态、类型、高级参数与绑定伙伴，零输入控件、零 IPC，页面注明「连接修改暂在伙伴能力页」）；「伙伴 › 能力」承载预设绑定选择＋该伙伴外传许可＋端点/模型/人设/Key 原子表单，保存仍是单次 `configure_model` 提交、无伪事务；人设留在能力页表单内，档案页只读展示并附「在能力页修改」跳转；能力页↔设置页共用 presets 面板跳过 Hide/Open 的做法保留。新增 `src/core/presetCatalog.ts` 纯投影与 `tests/v2Presets.test.cjs` 7 项回归，含领队指定三项：换预设后外传许可失效、Key 字段不回显（夹带 apiKey 的快照整份拒绝、提交 `apiKey: null`）、多伙伴绑定展示。证据：队员侧 vue-tsc 通过、node:test **319/319**（基线 312＋7）、构建通过；队长合入组合复验 **342/342**。四张规定截图在队员任务记录 `target/v2-screens/2026-10-25T02-50-17-859Z/`，能力页与设置页目检 8 张在 `target/v2-screens-v23/2026-10-25T02-50-19-708Z/`（程序化核对：设置页输入控件 0 个、两尺寸无横向溢出）。待领队过目：类型与高级参数本轮只读展示（`configure_model` 不接收，可编辑待 (a) 命令拆分另案）；非活动预设的 Key 状态与非活动伙伴的绑定是本次进程观察值（宿主仅返回活动伙伴字段，界面已标注）；显式换预设会放弃旧连接的未保存编辑（人设草稿保留），提示已写明。
+
+## 领队审核：V2-0/V2-1 交付与 V2-2/V2-3 设计门（2026-10-25）
+
+领队在主工作区独立复跑：`vue-tsc` 通过，`node:test` 307/307，生产构建通过，`check-docs` 与 `git diff --check` 通过。交付说明里引用的截图不在主工作区，领队用 `apps/moe-buddy-tauri/scripts/v2-screens.mjs` 重新生成了 debug 宿主的 960×720 与 1440×900 浅深色对话页截图（`target/v2-screens/`，未入库）。原生冒烟与 Rust 全链门本轮未运行。
+
+**V2-0：通过。** 抽查确认零行为拆分：`main-view.css` 与 `base.css` 无硬编码色值，测试改动只是页面 ID 改名与读取位置迁移，断言没有削弱。
+
+**V2-1：有条件通过，以下问题须在进入 V2-2 实现前修复。**
+- P2：960×720 下顶栏溢出，标题被截成「对..」，状态胶囊折成两行。按方案，顶栏只保留外传胶囊和在途胶囊；「状态：就绪」「宠物播放中」移到上下文侧栏的伙伴状态行。
+- P2：对话页仍保留旧的页头（「聊聊今天」、关闭聊天、伙伴下拉）和页内会话栏，960 宽下变成四栏，消息区过窄，伙伴下拉也和左轨重复。按预览，会话列表移进上下文侧栏，去掉页头和伙伴下拉；关闭聊天收进窗口按钮或会话操作，原有确认语义不变。
+- P3：REVIEW 中 V2-0/V2-1 的状态是施工方自标「已验收」，以后应写「队长自验，待领队审核」，状态由领队裁定后再改。
+- 认可：能力页与设置·API 预设共用 presets 面板时跳过 Hide/Open（`apps/moe-buddy-tauri/src/app/composables/useNavigation.ts`），可以避免丢失原子表单草稿，保留这个做法。
+
+**V2-3 设计门：批准 (b)，附两项修正。**
+- 当前过渡形态和 (b) 方向相反：编辑在设置页，能力页只读。实施时要反过来，「设置 › API 预设」只读，端点、模型、Key、外传许可的编辑放在「伙伴 › 能力」。
+- 人设暂不移到档案页编辑。档案页的面板对应为 null，从能力页切到档案页会 Hide presets 面板并丢弃同一张原子表单的草稿，等于把一个事务拆到两页。档案页只读展示人设，附「在能力页修改」入口；人设独立编辑等 (a) 拆分命令后再做。
+
+**V2-2 设计门：批准总体方案，附以下裁定。** 采纳的部分：配置声明并初始隐藏的 `bubble`/`menu` 两个窗口、透明 WebView 菜单、选项气泡作为 `bubble` 的 `choice` 模式、复用现有托盘，以及 Codex 咨询意见中的快照按窗口收窄（在 Rust 返回数据前完成过滤）、守卫标签只取自可信调用上下文、`prototype_frame` 补守卫、窗口就绪后补取首次打开状态。另有以下改动：
+- **菜单不得派发 `open_panel`。** 主窗的 `activePanel` 和当前页只靠主窗自己的回执推进；菜单直接开面板会让宿主与主窗状态失配。改为新增窗口子命令 `show_main`，参数是页面 ID（只限 `memory`、`ability`、`chat`），宿主显示主窗并定向发出导航事件，由主窗走自己的 Hide/Open 回执流程。
+- **菜单本阶段不派发 `select_preset`。** `deliver_presets` 要求 presets 面板已打开（`crates/moe-chat-app/src/app.rs` 中的 `handle_of(PanelKind::Presets)`），面板没开时一定以 `panel_not_open` 失败；而宿主代开面板又会和主窗的模型表单草稿冲突。菜单的「切换预设」只显示当前预设名，点击后走 `show_main(ability)`。
+- **菜单 `play` 须与主窗素材命令串行。** 宿主保证同一时刻只有一个素材命令在途；菜单发起的命令通过素材事件让主窗的 MaterialPanel 同步状态，不能让主窗留下一个永远没有回执的在途态。要补这一项的回归。
+- **主窗隐藏后气泡仍可发送：批准最小前置，附验收条件。** 关闭主窗走的是 `Action::Close(PanelKind::Chat)`，聊天面板实例会被销毁，所以不是简单的「可见性」问题。宿主在气泡派发前，于同一次 Rust 调用里重开聊天面板，不显示、不聚焦主窗，再执行 guarded 命令。须证明：重开不改变活动会话、不重置草稿修订、不触发关闭确认；有关闭或退出确认挂起时，气泡派发直接拒绝；之后主窗再打开时，状态和气泡一致。
+- **同一份草稿的两个编辑入口。** 气泡打开时从快照取草稿；如果主窗当前正停在对话页，打开气泡时先 flush 主窗草稿。修订冲突以宿主拒绝为准，本地保留文本并提示，不自动覆盖、不重发。
+
+裁定后，V2-1 的修复和 V2-2、V2-3 的实现可以开工。V2-2 的原生冒烟按设计门附录的清单全部必跑，另加上述三项新增约束的回归。
+
+## V2-3 设计门提案（2026-10-25，领队已批准方案 b，附两处修正）
+
+按[前端 v2 重构施工方案](AGENT-MEMORY-PLAN.md#前端-v2-重构施工方案2026-10-25待施工) V2-3 的设计门要求，**建议选 (b) 不改宿主**：本轮不新增预设 CRUD 命令、不拆分 `configure_model`，「设置 › API 预设」只读展示端点、模型、Key（不回显明文）、类型与高级参数，并列出绑定该预设的伙伴；编辑仍在「伙伴 › 能力」页用既有 `configure_model` 原子命令完成，界面写清「连接修改暂在伙伴能力页」；档案页只读展示人设并附「在能力页修改」入口——领队修正：人设与连接同属一个提交命令，暂不移档案页编辑，等 (a) 拆分命令后再做。依据是计划中领队既有倾向（先走 (b) 交付外观，(a) 的命令拆分另案评审）。领队 2026-10-25 已批准 (b) 并附两处修正（详见上方「领队审核」节）：「设置 › API 预设」只读展示，端点、模型、Key、外传许可的编辑放在「伙伴 › 能力」页（与 V2-1 过渡形态相反，实施时对调）；人设留在能力页、档案页只读加跳转入口。无论形态如何，修改端点或模型后外传许可失效、配置 Key 不等于允许外传、Key 不回显三条不变。验收新增「换预设后许可失效」「Key 字段不回显」「多伙伴绑定展示」回归，模型配置既有回归全部迁移通过。
+
+## 前端 v2 重构 V2-1 主窗新外壳（2026-10-25，有条件通过，两项 P2 待修）
+
+按[前端 v2 重构施工方案](AGENT-MEMORY-PLAN.md#前端-v2-重构施工方案2026-10-25待施工)落地 v2 外壳：左轨（伙伴切换/新建、资源库/工作台/设置/诊断入口）、上下文侧栏、顶栏（标题、外传状态胶囊、命令面板入口、窗口按钮），五作用域十五页换新 ID（`data-page`/`data-page-view` 同步，冒烟脚本选择器同步更新）；命令面板 Ctrl K 与 Ctrl B 收侧栏为纯前端行为，导航仍走既有 Hide/Open 回执，撤权、草稿保护、管理稿离开确认语义保留；原「伙伴」页职能拆入左轨与档案页，原模型页拆入能力页与设置·API 预设（过渡形态）；未开放分区统一 EmptyState「尚未开放」且无合成数据；base.css 旧色值全部改引 `tokens.css` 令牌，`data-theme` 深浅色挂 `html` 默认跟随系统、不落盘；窄窗收上下文栏、保留左轨。V2-0 遗留的 composables 补拆完成：useSnapshot/useDrafts/useNavigation/useBuddyRegistry/useSessionChat/useModelConfig/useMemoryPanel/useCommandLock 及共享 kernel 落位 `src/app/composables/`，MainView 由 3769 行降至 **1474 行**（≤1500），四条读 MainView 源码的 VM 探针回归改经 `tests/mainViewHarness.cjs` 真实装载器执行，断言原样保留。施工与测试由队员完成，队长在独立 worktree 复跑并合入主工作区复验：vue-tsc 通过、node:test **307/307**（基线 301，新增 6 项：注册表契约、作用域切换、新建成功进档案、命令面板键盘、空态不含合成数据、深浅色与侧栏折叠）、生产构建通过、check-docs 通过；四张 960×720/1440×900 浅深色截图（真实 WebView2）在队员任务记录 `target/v2-screens/2026-10-24T20-09-06-961Z/`。原生冒烟与 Rust 全链门未运行（本阶段不涉 src-tauri，按方案非必跑，如实记录）；能力页外传许可只读展示、能力页与设置·API 预设共用 presets 面板零 IPC、档案页人设只读等过渡形态待 V2-3 归位。
+
+领队 2026-10-25 裁定有条件通过，进入 V2-2 前须修复两项 P2：①960×720 下顶栏溢出（标题截断、胶囊折行），顶栏只保留外传与在途两个胶囊，「状态：就绪」「宠物播放中」移到上下文侧栏的伙伴状态行；②对话页仍保留旧页头（聊聊今天、关闭聊天、伙伴下拉）与页内会话栏，960 宽变成四栏、消息区过窄，须按预览把会话列表移进上下文侧栏、去掉页头与伙伴下拉，关闭聊天收进窗口按钮或会话操作且确认语义不变。修复后由领队复核；本节状态从施工方自标的「已验收」降为「有条件通过」，今后阶段状态一律由领队裁定后落定。
+
+两项 P2 已于同日修复（队长自验，待领队复核）：顶栏只保留在途与外传两个胶囊、「关闭聊天」收进窗口按钮（禁用与确认语义沿用原页头）、其余状态并入上下文侧栏伙伴状态行；对话页旧页头与页内会话栏移除，会话列表迁入上下文侧栏（新建/切换/归档可达、当前会话高亮、目录修订与归档标记如实展示），宽屏断点由 225px 会话栏等价改为 264px 上下文侧栏。队长在独立 worktree 复跑并合入主工作区复验：vue-tsc 通过、node:test **312/312**（基线 307，新增 v2ChatShell 5 项：顶栏胶囊契约、关闭聊天归位、旧页头退场、侧栏会话列表契约与行为）、生产构建通过；960×720 与 1440×900 浅深色截图在队员任务记录 `target/v2-screens/2026-10-25T02-36-37-417Z/`，目检 960 下标题完整、顶栏无折行、消息区整宽。队员报告的四个实现取舍（撤权态并入侧栏状态行、关闭聊天置于窗口按钮、归档入口在会话列表底部、≤1100px 收起命令面板按钮文字）一并待领队过目。
+
+## 前端 v2 重构 V2-0 拆分与令牌（2026-10-25，队长自验，领队裁定通过）
+
+按[前端 v2 重构施工方案](AGENT-MEMORY-PLAN.md#前端-v2-重构施工方案2026-10-25待施工)完成零行为拆分：MainView.vue 由 6638 行降至 3769 行，六页模板原样迁入 `src/app/pages/`（页面 ID 与行为不变），外壳组件迁入 `src/app/shell/`（AppShell/CompanionRail/ContextSidebar/TopBar），诊断日志台吸附逻辑拆出 `composables/useDiagnosticsFeed`，原 scoped 样式整体加 `.main-view` 前缀迁至 `src/app/main-view.css`（301 条规则经脚本比对声明逐字等价、顺序不变）；新建 `src/styles/tokens.css` 逐字照搬 v2 预览令牌并在 `main.ts` 先于 base.css 引入，六个同名旧值按源顺序后置覆盖、深色块因 `data-theme` 未启用不匹配，渲染零变化。读取 MainView `<script setup>` 源码的既有回归等价迁移到新位置，断言零削弱。施工与测试由队员完成，队长在独立 worktree 复跑并合入主工作区复验：vue-tsc 通过、node:test 301/301（与迁移前持平）、生产构建通过；抽查确认令牌逐字来自预览、改动仅限 apps/moe-buddy-tauri 的 src 与 tests 目录、零触碰 docs/core/src-tauri。MainView 超 1500 行的 composables 补拆转为 V2-1 硬性义务（已在 V2-1 完成）；深色截图因 `data-theme` 当时未在生产存在而如实未提供；原生冒烟本轮未重跑（不涉 src-tauri）。
+
+## V2-2 设计门草案（2026-10-25，领队已批准，附三处收紧）
+
+> 状态（2026-10-25）：领队已批准总体方案——采纳文末 Codex 队长咨询意见的全部安全修订，并另加三处收紧（菜单不得派发 open_panel，改为新增 show_main(页面) 窗口子命令、由主窗走自己的 Hide/Open 回执；菜单本阶段不派发 select_preset，只显示当前预设名并跳能力页；主窗隐藏后气泡发送批准最小前置，但须在同一次 Rust 调用内重建聊天面板并满足领队验收条件）与两条补充（菜单 play 与主窗素材命令串行排队；草稿修订冲突以宿主拒绝为准、本地保留文本不自动覆盖）。完整裁定以顶部「领队审核」节为准，施工按草案＋咨询修订＋领队裁定合并执行。原生行为仍须实际冒烟验收，不以类型检查与构建通过替代。
+
+> 依据：[现行计划](AGENT-MEMORY-PLAN.md) 的「范围与硬边界」与「V2-2 桌面交互层」（`docs/AGENT-MEMORY-PLAN.md:19`、`docs/AGENT-MEMORY-PLAN.md:70`、`docs/AGENT-MEMORY-PLAN.md:78`）。视觉与交互基准为 [v2 交互预览](../apps/moe-buddy-tauri/design/ui-refactor-preview-v2.html)，关键桌面交互在 `apps/moe-buddy-tauri/design/ui-refactor-preview-v2.html:353`、`:1154`、`:1162`、`:1183`、`:1275`。
+>
+> 本草案只读现有代码，未改动 `apps/` 下任何文件，未新增依赖，未 commit/push。文中「已有」均来自当前工作区源码并附仓库相对路径与行号；「拟新增」均为待领队批准后才写 Rust 的改动。工作区 `apps/` 下可能存在的 V2-1 未完成改动与本单无关，本草案不据此改代码，只按当前已落地源码盘点。
+
+### 1. 现状盘点
+
+#### 1.1 `src-tauri/src` 文件与职责
+
+| 文件 | 现状 |
+| --- | --- |
+| `apps/moe-buddy-tauri/src-tauri/src/main.rs` | 仅声明模块并调用 `prototype::run()`（`apps/moe-buddy-tauri/src-tauri/src/main.rs:3`、`:10`）；release 失败时弹启动失败对话框（`:11`）。 |
+| `apps/moe-buddy-tauri/src-tauri/src/startup.rs` | 只解析便携数据根与 WebView 数据目录，不创建窗口（`apps/moe-buddy-tauri/src-tauri/src/startup.rs:10`、`:31`）；启动失败 MessageBox 在 `:55`。 |
+| `apps/moe-buddy-tauri/src-tauri/src/contract.rs` | IPC DTO 与共享契约。`Snapshot` 含伙伴、会话、聊天、管理稿、预设、记忆、诊断、模型设置等字段（`apps/moe-buddy-tauri/src-tauri/src/contract.rs:3`）；`DispatchResult` 同时携带快照与失败（`:197`）；素材描述符从共享夹具读取（`:252`）。 |
+| `apps/moe-buddy-tauri/src-tauri/src/hit_mask.rs` | Windows 专用 alpha 命中区域与鼠标穿透，写死只操作 `pet` 窗口（`apps/moe-buddy-tauri/src-tauri/src/hit_mask.rs:112`、`:124`、`:197`、`:223`）。 |
+| `apps/moe-buddy-tauri/src-tauri/src/material.rs` | 素材包、解码、路径、播放器与宿主模块（`apps/moe-buddy-tauri/src-tauri/src/material.rs:6`）。 |
+| `apps/moe-buddy-tauri/src-tauri/src/prototype.rs` | 唯一宿主编排：窗口端口、业务 worker、24 个业务子命令、7 个窗口子命令、9 个 invoke、托盘、退出链。入口与装配见 `apps/moe-buddy-tauri/src-tauri/src/prototype.rs:5424`、`:5488`。 |
+
+#### 1.2 现有窗口创建方式与标签
+
+- 窗口只在 `apps/moe-buddy-tauri/src-tauri/tauri.conf.json:14` 的 `windows` 数组声明，共两个：`main`（960×720、有边框、可缩放，`:15`）与 `pet`（320×320、无边框、透明、置顶、跳过任务栏、无阴影，`:16`）；当前没有 `bubble`、`menu` 或其他运行时窗口。
+- 便携模式把配置窗口的 `create` 置为 false，再逐个用 `WebviewWindowBuilder::from_config` 带绝对 WebView 数据目录重建（`apps/moe-buddy-tauri/src-tauri/src/prototype.rs:5470`、`:5471`、`:5501`）。这是本草案选择「配置声明 + 初始隐藏」而非运行时懒创建的主要理由。
+- 窗口标签在宿主侧写死为 `main`/`pet`，业务派发只认 `main`（`apps/moe-buddy-tauri/src-tauri/src/prototype.rs:5193`）。快照事件只发 `main`（`:890`），帧与素材事件发 `main` 和 `pet`（`:903`、`:914`）。
+- 能力文件 `apps/moe-buddy-tauri/src-tauri/capabilities/prototype.json:5` 只把 `main`/`pet` 列入，权限仅事件监听/取消监听（`:6`）。
+- 关窗事件统一 `prevent_close`，`pet` 直接隐藏，`main` 提交既有 `CloseChat` 退出意图（`apps/moe-buddy-tauri/src-tauri/src/prototype.rs:5613`）。新增窗口若不补分支，Alt+F4 会被吞掉且无动作。
+- 应用退出由 `RunEvent::ExitRequested` 先阻止，等 worker 自己请求退出（`apps/moe-buddy-tauri/src-tauri/src/prototype.rs:5646`）。
+
+#### 1.3 已注册 invoke 命令全集（9 条）
+
+| invoke 命令 | 注册行 | 现有窗口守卫 |
+| --- | --- | --- |
+| `prototype_snapshot` | `apps/moe-buddy-tauri/src-tauri/src/prototype.rs:5489` | 非 `main` 只返回固定 `command_source` 失败（`:4773`、`:4793`）。 |
+| `prototype_dispatch` | `:5490` | 非 `main` 一律拒绝（`:4826`）。 |
+| `prototype_management_draft_state` | `:5491` | 非 `main` 拒绝（`:4907`）。 |
+| `prototype_window` | `:5492` | 逐窗口子命令匹配；`show_chat` 允许 `main`/`pet`，其余见 1.4（`:4938`、`:4967`、`:4978`、`:4981`）。 |
+| `prototype_set_hit_mask` | `:5493` | 仅 `pet`（`:5005`）。 |
+| `prototype_frame` | `:5494` | **当前没有窗口校验**（`:5109`）；新增窗口前必须补 `main`/`pet` 守卫，否则新标签也能读帧状态。 |
+| `prototype_material_state` | `:5495` | 仅 `main`/`pet`（`:5036`）。 |
+| `prototype_material_command` | `:5496` | 仅 `main`（`:5057`）。 |
+| `prototype_material_pixels` | `:5497` | 仅 `pet`（`:5084`）。 |
+
+注册清单本身在 `apps/moe-buddy-tauri/src-tauri/src/prototype.rs:5488`，共 9 个名称，没有其他 invoke。
+
+#### 1.4 业务子命令与窗口子命令
+
+- `ChatCommand` 共 24 个（`apps/moe-buddy-tauri/src-tauri/src/prototype.rs:52`），与共享契约 `apps/moe-buddy-tauri/src/core/contract-fixture.json:226` 的 `dispatchCommands` 逐项一致：`create_buddy`、`switch_buddy`、`rename_buddy`、`new_session`、`switch_session`、`archive_session`、`set_draft`、`send`、`hide_chat`、`close_chat`、`confirm_close`、`confirm_management_discard`、`cancel_management_exit`、`revoke`、`open_panel`、`hide_panel`、`configure_model`、`select_preset`、`remember`、`search_memories`、`update_memory`、`delete_memory`、`refresh_memories`、`refresh_diagnostics`。
+- 窗口命令共 7 个字符串：`show_chat`、`hide_chat`、`show_pet`、`hide_pet`、`toggle_pause`、`start_dragging`、`quit`（`apps/moe-buddy-tauri/src-tauri/src/prototype.rs:4937`；前端镜像见 `apps/moe-buddy-tauri/src/core/protocol.ts:21`）。
+- **盘点计数：9 个 invoke 入口 + 24 个业务子命令 + 7 个窗口子命令 = 40 个可调用名称。** 其中 31 个是 2 个 invoke 入口的子命令，不新增 invoke 名称。
+
+#### 1.5 前端窗口与调用现状
+
+- 前端按窗口标签分流，只识别 `main`/`pet`；其他标签统一落到「未识别的窗口」提示（`apps/moe-buddy-tauri/src/core/windowLabel.ts:1`、`apps/moe-buddy-tauri/src/main.ts:33`、`:50`）。
+- `currentWindowLabel()` 读 Tauri 当前窗口标签（`apps/moe-buddy-tauri/src/platform/tauri.ts:51`）；`requestSnapshot()` 与 `dispatchPrototype()` 在适配层先断言只允许 `main`（`:82`、`:97`、`:171`）。
+- `invokeWindowCommand()` 先按标签检查窗口命令，再发 `prototype_window`（`apps/moe-buddy-tauri/src/platform/tauri.ts:151`）；前端允许矩阵在 `apps/moe-buddy-tauri/src/core/protocol.ts:322`。
+- 读派发源、命中掩码、素材状态、素材命令、像素读取各有独立守卫（`apps/moe-buddy-tauri/src/platform/tauri.ts:171`、`:181`、`:218`、`:236`、`:265`）。
+- `PetView.vue` 当前单击即 `show_chat`：`pointerup` 在未拖动时打开主窗聊天（`apps/moe-buddy-tauri/src/app/PetView.vue:432`、`:382`）；键盘 Enter/空格同样打开聊天（`:446`）；模板与 aria 文案也写的是「点击打开聊天」（`:490`、`:496`）。模板事件只绑了 `pointerdown`/`pointermove`/`pointerup`/`pointercancel`/`keydown`（`:497`），**没有** `dblclick` 或 `contextmenu` 绑定，右键也未禁用 WebView 默认菜单。
+- 拖动沿用 4px 阈值 + 原生 `start_dragging`（`apps/moe-buddy-tauri/src/app/PetView.vue:390`、`:417`）；命中掩码生成与安装在同文件 `:186`、`:303`。
+- 主窗读快照走事件订阅与显式重读（`apps/moe-buddy-tauri/src/app/MainView.vue:3301`、`:3326`）；草稿与发送分别走 `setDraftCommand` 与 `sendCommand`（`apps/moe-buddy-tauri/src/app/MainView.vue:856`、`:1526`）。
+- 撤权是单调锁存：一旦锁存，非 `revoked` 的迟到回包不再进入展示排序（`apps/moe-buddy-tauri/src/app/MainView.vue:171`、`:701`、`:1317`）；Unknown 也由同一命令锁保守处理（`:745`）。
+- 草稿同步队列提供 `flushLatest`/`isSynced`，关闭与退出前要求同步完成（`apps/moe-buddy-tauri/src/core/draftSync.ts:76`、`:91`；主窗退出 `apps/moe-buddy-tauri/src/app/MainView.vue:1758`、`:1786`）。
+- 关键业务限制：`SetDraftGuarded`/`SendGuarded` 要求聊天面板当前可见，否则 `panel_not_open`/不可见拒绝（`crates/moe-chat-app/src/app.rs:1275`、`:1292`、`:1586`）。这意味着主窗隐藏后气泡若直接用既有 `set_draft`/`send` 会失败，第 5 节给出最小处理建议。
+
+### 2. 新窗口清单与定位
+
+| 窗口标签 | 归属与生命周期 | 建议初始属性 | 定位与尺寸 |
+| --- | --- | --- | --- |
+| `bubble` | 独立窗口；随应用常驻但初始隐藏，`show`/`hide` 不销毁；承载快捷聊天气泡。 | 逻辑尺寸 330×360；`transparent: true`、`decorations: false`、`alwaysOnTop: true`、`skipTaskbar: true`、`shadow: false`、`resizable: false`、`visible: false`、`dragDropEnabled: false`。 | 宿主定位在宠物窗上方 14px 居中；顶部空间不足翻到宠物下方；左右各留至少 10px（预览算法 `apps/moe-buddy-tauri/design/ui-refactor-preview-v2.html:1154`）。 |
+| `menu` | 独立窗口；常驻隐藏；承载右键菜单与级联子菜单。 | 内容画布 680×560 逻辑像素，按当前显示器工作区收窄；透明、无边框、置顶、跳过任务栏、无阴影、不可缩放、初始隐藏。 | 右键时以鼠标位置为锚点；键盘 Shift+F10 以宠物窗右上角为锚点（预览 `apps/moe-buddy-tauri/design/ui-refactor-preview-v2.html:1151`）。右侧剩余宽度不足两级菜单时整体向左展开，之后方向固定；垂直钳制到工作区。 |
+| `choice` | **不新增标签**；作为 `bubble` 的 `choice` 模式复用同一窗口；仅开发构建可由夹具进入。 | 复用 `bubble` 窗口属性；逻辑尺寸建议 248×320（预览 `apps/moe-buddy-tauri/design/ui-refactor-preview-v2.html:390`、`:1293`）。 | 与气泡同一套宠物旁定位；与气泡、菜单互斥。 |
+
+理由：
+
+- **气泡不复用 `pet` 窗口。** `pet` 是 320×320（`apps/moe-buddy-tauri/src-tauri/tauri.conf.json:16`）、命中区域被 alpha 轮廓裁成猫身（`apps/moe-buddy-tauri/src-tauri/src/hit_mask.rs:112`、`apps/moe-buddy-tauri/src-tauri/src/prototype.rs:4996`），气泡必须能超出宠物边界且整块可点击；复用会把输入框和列表裁进猫身，并与拖动、掩码刷新相互干扰。
+- **菜单独立于气泡。** 气泡打开时输入框持有焦点；菜单一旦抢焦点，气泡按「失焦即收起」会立刻消失，两者无法同时完成「菜单选动作」再回到气泡。独立 `menu` 还便于把键盘焦点、级联展开和固定画布尺寸分开测试；互斥由宿主在 `open_menu`/`open_bubble` 时收起另一个窗口保证。
+- **选项气泡复用 `bubble` 而不是第三个标签。** 方案明确它本阶段只做组件与交互、生产不暴露入口；独立标签会要求能力文件与 `main.ts` 分支在 release 中永久存在却没有触发路径。用 `bubble` 的 `choice` 模态可在开发夹具里验证，生产构建不渲染进入入口即可。若领队要求「窗口级隔离」，再改为独立 `choice` 标签，需补第 3 节一份能力文件。
+- **配置声明而非运行时创建。** 把 `bubble`/`menu` 写进 `apps/moe-buddy-tauri/src-tauri/tauri.conf.json:14` 并设 `visible:false`，可直接复用现有便携窗口重建逻辑（`apps/moe-buddy-tauri/src-tauri/src/prototype.rs:5471`），无需第二套 `data_directory` 处理。代价是启动时多两个隐藏 WebView；若领队更看重启动内存，备选是运行时 `WebviewWindowBuilder` 懒创建，但必须复制便携 profile 逻辑并补创建失败路径，本草案不推荐。
+
+### 3. 能力 JSON 与 IPC 白名单
+
+先说明边界：在本工程当前配置下，Tauri capability 只约束 core/plugin 权限；本工程的 9 个自有 invoke 命令靠 Rust 内 `window.label()` 复验（例如 `apps/moe-buddy-tauri/src-tauri/src/prototype.rs:4773`、`:4907`、`:5005`、`:5057`、`:5193`），没有为自有命令配置 Tauri 权限。因此下面的 JSON 只授予事件监听，真正的「IPC 白名单」必须同时落到 Rust 的标签与子命令复验。
+
+`bubble` 的能力草案（拟新增能力文件 `v2-2-bubble.json`）：
+
+```json
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "v2-2-bubble",
+  "description": "V2-2 快捷聊天气泡：只监听宿主事件，不授予窗口、文件、网络或对话框权限",
+  "windows": ["bubble"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}
+```
+
+`menu` 的能力草案（拟新增能力文件 `v2-2-menu.json`）：
+
+```json
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "v2-2-menu",
+  "description": "V2-2 右键菜单：只监听宿主事件，不授予窗口、文件、网络或对话框权限",
+  "windows": ["menu"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}
+```
+
+窗口操作白名单：两个新窗口都**不授予任何 `core:window:*`**。显示、隐藏、定位、尺寸、焦点全部由宿主在 `prototype_window` 分支里执行；前端不直接调用 `setPosition`/`setSize`/`setAlwaysOnTop`，因此不存在新窗口自行移出工作区、改置顶或改尺寸的能力。现有 `main`/`pet` 能力文件不动；CSP 也不放宽（`apps/moe-buddy-tauri/src-tauri/tauri.conf.json:11`），新窗口与主窗加载同一份本地前端（`:6`），无远程内容。
+
+IPC 白名单（Rust 侧必须逐条复验）：
+
+| 标签 | 允许 | 明确拒绝 |
+| --- | --- | --- |
+| `bubble` | `prototype_snapshot`（只读）；`prototype_dispatch` 仅 `set_draft`、`send`；`prototype_window` 仅 `show_chat`、`close_self`。 | 其余全部，包括 `open_panel`、`hide_panel`、`configure_model`、`select_preset`、`revoke`、会话/伙伴生命周期、`prototype_management_draft_state`、`prototype_set_hit_mask`、`prototype_frame`、`prototype_material_state`、`prototype_material_command`、`prototype_material_pixels`。 |
+| `menu` | `prototype_snapshot`；`prototype_dispatch` 仅 `open_panel`（只允许 `memory`/`presets`）与 `select_preset`；`prototype_window` 仅 `show_chat`、`hide_pet`、`toggle_pause`、`quit`、`close_self`、`open_bubble`；`prototype_material_state`（只读）；`prototype_material_command` 仅 `play`。 | 其余全部，包括 `load`/`unload`/`builtin`/`stop`/`pause`/`resume` 素材命令、所有会话、伙伴、记忆、诊断、撤权、模型配置、管理稿、命中掩码、像素读取与帧读取。 |
+
+Rust 侧需要的新增复验（均为待批改动）：
+
+- `dispatch_source_allowed`（`apps/moe-buddy-tauri/src-tauri/src/prototype.rs:5193`）改为按窗口与命令的矩阵；`prototype_snapshot` 的非 `main` 响应分支（`:4793`）允许 `bubble`/`menu`。
+- `prototype_dispatch`（`:4819`）不再只认 `main`，而是先按 label 白名单校验 `ChatCommand` 种类，再入既有队列；业务层 `SetDraftGuarded`/`SendGuarded` 不动（`:1971`、`:1983`）。
+- `prototype_window`（`:4927`）增加 `open_bubble`、`open_menu`、`close_self` 三个字符串，并按表扩展既有分支；`quit` 从 `menu` 调用时由宿主从最新快照取伙伴上下文，参考托盘同款取法（`:5383`），不信任 WebView 自报上下文。
+- `prototype_frame`（`:5109`）补 `main`/`pet` 守卫；`prototype_material_state`（`:5031`）允许 `menu`；`prototype_material_command`（`:5050`）允许 `menu` 但只放行 `play`，暂停/继续走既有 `toggle_pause`。
+- `TauriPort::emit_snapshot`（`:890`）把同一快照事件复制给 `bubble`/`menu`；`on_window_event`（`:5613`）为 `bubble`/`menu` 增加「关闭即隐藏」分支。
+- `prototype_set_hit_mask`（`:4996`）与 `prototype_material_pixels`（`:5078`）保持只认 `pet`，新窗口不得复用。
+- 前端适配层同步：`dispatchSourceAllowed`（`apps/moe-buddy-tauri/src/core/protocol.ts:301`）从 main-only 改为按标签与命令判断；`requestSnapshot`/`dispatchPrototype` 的断言（`apps/moe-buddy-tauri/src/platform/tauri.ts:82`、`:97`）按同一矩阵放行；`windowCommandAllowed`（`apps/moe-buddy-tauri/src/core/protocol.ts:322`）新增 `open_bubble`/`open_menu`/`close_self`；`windowLabel.ts`（`apps/moe-buddy-tauri/src/core/windowLabel.ts:1`）与 `main.ts`（`apps/moe-buddy-tauri/src/main.ts:33`）增加 `bubble`/`menu` 分支，否则新窗口会落到「未识别的窗口」。
+
+### 4. 命令白名单表
+
+#### 4.1 现有 9 个 invoke 命令的逐条结论
+
+现有守卫行号见 1.3；下表标注的是本草案建议的最终可达性，标「部分可达」的命令必须在 Rust 端补子命令种类复验。
+
+| 命令 | 气泡 | 菜单 | 说明 |
+| --- | --- | --- | --- |
+| `prototype_snapshot` | 可达 | 可达 | 同一快照 DTO，只作只读展示；气泡只取当前会话、草稿修订、`revoked`、通知与预设名，不展示记忆/诊断正文。 |
+| `prototype_dispatch` | 部分可达 | 部分可达 | 气泡仅 `set_draft`/`send`；菜单仅 `open_panel`（`memory`、`presets`）与 `select_preset`。 |
+| `prototype_management_draft_state` | 不可达 | 不可达 | 管理稿只属于主窗。 |
+| `prototype_window` | 部分可达 | 部分可达 | 气泡 `show_chat`/`close_self`；菜单 `show_chat`/`hide_pet`/`toggle_pause`/`quit`/`close_self`/`open_bubble`。 |
+| `prototype_set_hit_mask` | 不可达 | 不可达 | 仅宠物窗（`apps/moe-buddy-tauri/src-tauri/src/prototype.rs:5005`）。 |
+| `prototype_frame` | 不可达 | 不可达 | 本草案要求补 `main`/`pet` 守卫（`:5109`）。 |
+| `prototype_material_state` | 不可达 | 可达 | 菜单只读动作列表与当前动作；气泡不显示素材。 |
+| `prototype_material_command` | 不可达 | 部分可达 | 菜单只允许 `play` 选择动作；暂停/继续走既有 `toggle_pause`；`load`/`unload`/`builtin`/`stop` 保持仅主窗。 |
+| `prototype_material_pixels` | 不可达 | 不可达 | 仅宠物窗（`:5084`）。 |
+
+#### 4.2 现有 24 个 dispatch 子命令
+
+| 子命令（按用途分组） | 气泡 | 菜单 |
+| --- | --- | --- |
+| `create_buddy`、`switch_buddy`、`rename_buddy` | 不可达 | 不可达 |
+| `new_session`、`switch_session`、`archive_session` | 不可达 | 不可达 |
+| `set_draft` | 可达 | 不可达 |
+| `send` | 可达 | 不可达 |
+| `hide_chat`、`close_chat` | 不可达 | 不可达 |
+| `confirm_close`、`confirm_management_discard`、`cancel_management_exit` | 不可达 | 不可达 |
+| `revoke` | 不可达 | 不可达 |
+| `open_panel` | 不可达 | 部分可达（仅 `memory`、`presets`） |
+| `hide_panel` | 不可达 | 不可达 |
+| `configure_model` | 不可达 | 不可达 |
+| `select_preset` | 不可达 | 可达 |
+| `remember`、`search_memories`、`update_memory`、`delete_memory`、`refresh_memories` | 不可达 | 不可达 |
+| `refresh_diagnostics` | 不可达 | 不可达 |
+
+#### 4.3 窗口子命令（7 条已有 + 3 条拟新增）
+
+| 子命令 | 气泡 | 菜单 | 主窗 | 宠物窗 | 说明 |
+| --- | --- | --- | --- | --- | --- |
+| `show_chat` | 可达 | 可达 | 可达 | 可达 | 从气泡/菜单触发时，宿主显示主窗后收起发起浮窗。 |
+| `hide_chat` | 不可达 | 不可达 | 可达 | 不可达 | 保持仅主窗。 |
+| `show_pet` | 不可达 | 不可达 | 可达 | 不可达 | 保持现状。 |
+| `hide_pet` | 不可达 | 可达 | 可达 | 不可达 | 菜单「隐藏这只伙伴」。 |
+| `toggle_pause` | 不可达 | 可达 | 可达 | 可达 | 菜单「暂停/继续」。 |
+| `start_dragging` | 不可达 | 不可达 | 不可达 | 可达 | 不改变宠物拖动。 |
+| `quit` | 不可达 | 可达 | 可达 | 不可达 | 菜单退出走既有退出确认；宿主取最新快照上下文。 |
+| `open_bubble`（拟新增） | 不可达 | 可达 | 不可达 | 可达 | 双击、宠物 Enter、菜单「和我聊天」。 |
+| `open_menu`（拟新增） | 不可达 | 不可达 | 不可达 | 可达 | 右键或 Shift+F10；宿主收起气泡后显示菜单。 |
+| `close_self`（拟新增） | 可达 | 可达 | 不可达 | 不可达 | 只隐藏调用者自己的窗口，不销毁。 |
+
+结论：**不新增 invoke 名称、不新增 dispatch 子命令**；只给 `prototype_window` 增加 3 个字符串，并新增宿主事件 `prototype://bubble`（携带 `mode: chat/choice`）与 `prototype://menu`（携带 `dir: left/right` 与可用高度）用于打开时的初始参数。事件只由宿主发往对应窗口，不携带路径、凭据或业务正文。
+
+### 5. 焦点与关闭语义
+
+| 事件 | 主窗 `main` | 宠物窗 `pet` | 气泡 `bubble` | 菜单 `menu` |
+| --- | --- | --- | --- | --- |
+| 打开 | 托盘/菜单/气泡的 `show_chat`，或既有启动可见 | 启动即可见；不因气泡/菜单打开而隐藏 | 宠物双击、宠物 Enter、菜单「和我聊天」；打开即聚焦输入框 | 宠物右键或 Shift+F10；打开即聚焦第一项；同时收起气泡 |
+| 失焦 | 不自动隐藏 | 不处理 | 收起；收起前先 `flushLatest` 到宿主，退出确认抢焦点时同样先同步再隐藏 | 收起；子菜单先收起 |
+| Esc | 既有对话框/焦点语义不变 | 不处理 | 收起；同样先同步草稿 | 立即收起整个菜单 |
+| 关闭主窗 | 走既有 `CloseChat`：有未提交草稿时先确认，确认后只隐藏窗口，进程不退出（`apps/moe-buddy-tauri/src-tauri/src/prototype.rs:5613`、`:3326`） | 不受影响 | 不受影响；按本节前置，主窗隐藏后仍可收发 | 收起 |
+| 退出确认 | 既有 `present_confirmation` 会显示并聚焦主窗（`apps/moe-buddy-tauri/src-tauri/src/prototype.rs:3626`） | 保持可见 | 收起；已同步的草稿已在宿主，取消退出后可重新打开，不自动弹回 | 立即收起；确认后再执行 |
+| 撤权 | 既有锁存与清场（`apps/moe-buddy-tauri/src/app/MainView.vue:1317`） | 保持只读画面 | 清空消息与草稿，输入禁用，只显示「授权已撤回」；仍允许 `show_chat` 查看只读主窗 | 收起；再次打开只保留「打开控制中心」「退出…」两项，其余灰显或移除 |
+| 迟到回包 | 既有锁存拒绝 | 不涉及 | 以 `revision` 单调 + 撤权锁存为准；已撤权后任何 `revoked !== true` 的回执一律丢弃（复用 `apps/moe-buddy-tauri/src/app/MainView.vue:701`、`:1317` 的策略） | 同气泡；回包失败不重试，菜单收起后由主窗/托盘提示固定错误 |
+
+气泡与主窗同会话、同草稿：
+
+- 两边都经既有业务层 `SetDraftGuarded`/`SendGuarded`（`apps/moe-buddy-tauri/src-tauri/src/prototype.rs:1971`、`:1983`），请求必须携带发起时捕获的 `{ expectedSessionId, expectedSessionsRevision }`，不做「当前会话」替换；前端已有同类构造见 `apps/moe-buddy-tauri/src/core/protocol.ts:100`、`:146`。
+- 气泡的输入队列复用 `DraftSyncQueue` 的语义（`apps/moe-buddy-tauri/src/core/draftSync.ts:22`、`:76`、`:91`）；发送前先 `flushLatest`，再发 `send`。Enter 发送、Shift+Enter 换行、组字期间（`event.isComposing`）不发送，与预览一致（`apps/moe-buddy-tauri/design/ui-refactor-preview-v2.html:1173`）。
+- 气泡只显示当前会话最近 3 条；`查看全部 N 条` 用当前 `chat.messages.length` 计算 N，只调用 `show_chat`，不新增查询命令（预览 `apps/moe-buddy-tauri/design/ui-refactor-preview-v2.html:1269`）。
+- **主窗隐藏后气泡仍可发送的前置条件（需领队批准）：** 既有 `SetDraftGuarded`/`SendGuarded` 要求聊天面板可见（`crates/moe-chat-app/src/app.rs:1275`、`:1292`、`:1586`），而主窗 X/隐藏会关闭面板。最小方案是在气泡派发前由宿主检查聊天面板；不可见时先 `Action::Open(PanelKind::Chat)`，只恢复业务面板，不 `show` 主窗，然后再执行 `set_draft`/`send`。这样不改变主窗关闭/退出确认链路。若领队选择更大的「窗口可见性与面板可见性彻底解耦」，需要单独评审，不在本草案默认范围。
+- 退出保护：托盘、菜单、主窗共用 `handle_exit` 与全伙伴草稿修订检查（`apps/moe-buddy-tauri/src-tauri/src/prototype.rs:3391`）。气泡打开且有未提交草稿时，任何退出入口都必须先出现既有确认，不能静默丢弃。宿主侧读取的是已到达宿主的草稿修订；气泡与主窗一样在 `close_self`/`show_chat`/`Esc` 时先 flush，托盘直接退出仍受同一 debounce 边界约束（既有行为，不在本草案额外扩大）。
+
+### 6. 右键菜单：宿主原生菜单与透明 WebView 浮窗
+
+| 维度 | 宿主原生菜单 | 透明 WebView 浮窗（`menu`） |
+| --- | --- | --- |
+| 主题与令牌 | 由系统绘制，无法使用 v2 令牌与伙伴色相 | 复用 `.themed` 与 `tokens.css`，跟随当前伙伴主题（预览 `apps/moe-buddy-tauri/design/ui-refactor-preview-v2.html:369`） |
+| 状态头 | 只能放文本/图标，做不出伙伴身份、预设、状态头的组合 | 可放伙伴名、预设名、只读状态与操作项（预览 `apps/moe-buddy-tauri/design/ui-refactor-preview-v2.html:1217`） |
+| 多级数据树 | 受平台菜单 API 约束，分组与勾选样式有限 | 一棵数据树驱动，分组可多级展开，叶子是动作，可加分隔线与勾选态（`:1183`） |
+| 键盘与焦点 | 由系统处理，跨级行为不可定制 | 可完整实现方向键/Enter/Space/Left/Esc，焦点环与 `aria-expanded` 可控（`:1257`） |
+| 屏幕边缘 | 由系统决定翻向，应用无法固定方向 | 宿主先算方向并固定，级联不再翻转（`:1251`） |
+| 透明、阴影、动画 | 基本不可定制 | 可用透明窗口与令牌阴影/动效 |
+| 权限与攻击面 | 完全在宿主内，无新 WebView | 多一个本地 WebView 与一条命令白名单，需 Rust 复验 |
+| 无障碍与高对比 | 系统原生更稳 | 需补 `role="menu"`/`menuitem`、焦点管理、`forced-colors` 与文字状态 |
+| 实现与测试成本 | 菜单项与状态映射在 Rust，前端测试难覆盖 | Vue 组件与纯数据树可做组件/纯函数回归，键盘行为可测 |
+
+**结论：采用透明 WebView `menu` 浮窗。** 与领队倾向一致。原生菜单虽实现更短，但做不出 v2 的状态头、伙伴配色与统一令牌，也无法稳定覆盖「方向确定后不再翻转」的交互要求。采用 WebView 的前提是：本地内容、无远程加载、命令白名单按第 4 节收口、键盘与高对比可用。
+
+键盘与边缘策略：
+
+- 打开后焦点落在第一项；Up/Down 在当前级循环，Right/Enter/Space 进入子级，Left 返回父级，Esc 收起整个菜单。焦点移动只收起更深层级，不自动展开（避免键盘一移动就连开多级；预览 `apps/moe-buddy-tauri/design/ui-refactor-preview-v2.html:1236`）。
+- 灰显项用 `aria-disabled="true"` 且不可聚焦执行；「尚未开放」项可以显示但必须有文字说明，不能点击后假装成功（计划 `docs/AGENT-MEMORY-PLAN.md:74`）。
+- 方向：宿主在打开时按锚点到工作区右侧的剩余宽度判断；首级就预留两级宽度（预览 `apps/moe-buddy-tauri/design/ui-refactor-preview-v2.html:1251`），方向写入 `prototype://menu` 的 `dir`，之后所有子级只按该方向展开，不再翻转。
+- 垂直：子级顶部优先对齐父项，超出工作区底部时整体上移；仍放不下则限制高度并在菜单内部滚动，键盘焦点不丢。固定画布的透明空白区域视为「点击外部」，第一次点击即收起菜单，行为与原生菜单一致。
+- 关闭：任何叶子动作或 Esc 后收起；失焦收起；打开气泡或主窗时收起。
+
+### 7. 托盘
+
+- **现有宿主已有托盘，不需要新增依赖。** Tauri 已启用 `tray-icon` feature（`apps/moe-buddy-tauri/src-tauri/Cargo.toml:19`），托盘 ID 为 `moe-buddy-tray`（`apps/moe-buddy-tauri/src-tauri/src/prototype.rs:37`），菜单项为「显示聊天 / 隐藏聊天 / 暂停动画 / 退出」（`apps/moe-buddy-tauri/src-tauri/src/prototype.rs:5592`），菜单事件统一走 `handle_tray_menu`（`:5378`），退出与主窗共用 `ExitIntent::QuitApplication`（`:5405`）。
+- 结论：**复用现有托盘，不改托盘菜单、不加托盘依赖、不引入全局快捷键插件。** 托盘的显示/隐藏/暂停/退出已经覆盖「主窗关闭后如何回来」的入口，因此不启用方案里的「没有托盘时改 OSD 与设置入口」备选。
+- OSD 与设置页仍作为补充入口：OSD 提供「打开控制中心」「隐藏这只伙伴」「退出…」；设置·通用只调用既有 `show_chat`/`show_pet`/`hide_pet`，不新增 IPC。托盘 tooltip 的固定错误反馈（`apps/moe-buddy-tauri/src-tauri/src/prototype.rs:950`）继续作为宿主失败提示，不把原始错误显示到界面。
+
+### 8. 约束重申
+
+- **宠物窗 alpha 命中掩码不得回退。** 命中区域仍只由 `pet` 的 `canvas` alpha 生成并安装（`apps/moe-buddy-tauri/src-tauri/src/hit_mask.rs:112`、`apps/moe-buddy-tauri/src-tauri/src/prototype.rs:4996`；前端 `apps/moe-buddy-tauri/src/app/PetView.vue:186`、`:303`）。`bubble`/`menu` 是普通矩形透明窗口，不接掩码、不接鼠标穿透，也不得把 `hit_mask` 的 `pet` 写死路径复用到新标签。
+- **拖动不得回退。** 4px 阈值、指针捕获与 `start_dragging` 保持（`apps/moe-buddy-tauri/src/app/PetView.vue:390`、`:417`）；单击从「打开主窗聊天」改为**无动作**，双击才开气泡；拖动结束不得触发双击（以 `dragState.dragging` 抑制）；键盘 Enter/空格仍打开气泡，Shift+F10 或右键打开菜单；aria 文案同步改为「双击聊天、右键菜单、拖动移动」。
+- **素材播放不得回退。** 主窗的 `prototype_material_command` 链路与帧事件保持（`apps/moe-buddy-tauri/src-tauri/src/prototype.rs:5050`、`:903`）；菜单只读 `prototype_material_state`，选择动作只发 `play`，暂停/继续走既有 `toggle_pause`，不做加载、卸载、停止或内置切换；气泡完全不碰素材像素与帧。
+- **Unknown 不重发。** 气泡与菜单沿用主窗的保守锁：回包丢失或业务 `unknown` 时不自动重试同一命令，保留原草稿与意图，等待重新读取或匹配回执（`apps/moe-buddy-tauri/src/app/MainView.vue:745`、`:1317`）。菜单动作失败只收起菜单并给出固定提示，不循环重试。
+- **选项气泡只做组件与交互。** 2–4 个选项、一个「自己说…」、数字键 1–4 直选、12 秒自动收起、不追问；选中等同用户发送该文本，走既有 `set_draft` + `send`，不建新通道（预览 `apps/moe-buddy-tauri/design/ui-refactor-preview-v2.html:1275`、`:1295`、`:1308`）。与气泡、菜单互斥。仅开发构建（Vite `import.meta.env.DEV`）显示夹具入口，生产构建不得暴露入口；本阶段不实现「由谁、何时提问」，主动搭话仍暂停在 E 阶段。
+- **不新增 npm 包或 crate，不新增插件。** 新窗口、能力文件、事件和命令分支都在现有 Tauri 2 / Vue 3 / TypeScript 范围内；不 commit、push 或建分支。
+
+### 附：Codex 队长咨询意见与实施修订（2026-10-25，待领队裁定采纳）
+
+六个待确认点的咨询意见如下（Codex 队长 2026-10-25 回复，仅供参考），是否采纳待领队裁定：
+
+1. **主窗隐藏后气泡发送：意见倾向批准最小前置。** 允许宿主先恢复「聊天业务面板可见」再执行既有 `SetDraftGuarded`/`SendGuarded`，前提是该动作确实不显示、不聚焦主窗；准备动作与 guarded 操作须在同一次 Rust 调用中按序完成，保留权限、会话与撤权检查，不得跳过守卫、失败不自动重发。面板可见性属业务 UI 状态（`crates/moe-chat-app/src/app.rs:1586` 检查的是 UI 内核 summary 的 visibility，与原生窗口显示解耦）；实现时须核实关窗链路对面板状态的实际影响并覆盖测试。
+2. **快照收窄：复用契约基础类型，不默认返回完整 DTO。** `prototype_snapshot` 按调用窗口输出字段受限视图：bubble 只取当前聊天所需状态，menu 只取状态头、主题、预设摘要与播放所需元数据；用共享子类型或派生投影实现，避免手写复制整份契约；过滤必须在 Rust 返回数据前完成。
+3. **窗口创建：配置声明 + 初始隐藏。** 初始不显示、不抢焦点，便携重建后保持属性；打开事件须有窗口就绪后的状态补取机制，避免 WebView 尚未监听时丢失首次打开请求；验收记录新增两个 WebView 的启动与常驻内存开销。
+4. **固定尺寸为基准而非硬限制。** 330×360、680×560 用于首版，定位与限幅按目标显示器工作区和 DPI，覆盖负坐标、多屏与缩放；工作区不足由宿主限尺寸，前端提供滚动或收敛布局。宿主侧调整尺寸不向前端授予任何 `core:window` 权限。菜单展开方向每次打开时确定、本次展示期间稳定；透明空白区域的点击行为必须验收，不得遮挡宠物操作。
+5. **选项气泡复用 `bubble` 的 `choice` 模式：意见倾向批准。** 模式切换清理旧监听与临时状态；选项结果绑定请求 ID，关闭、撤权或模式切换后拒绝迟到结果；开发夹具入口在生产构建中排除（构建级排除，不是仅隐藏按钮）。
+6. **托盘维持现有四项：意见倾向批准。** 本轮不扩展托盘；新增浮窗打开、关闭或异常后，现有托盘入口仍须能恢复主窗。
+
+补充实施与验收约束（一律为验收项）：
+
+- 守卫中的窗口标签必须取自 Tauri 可信调用上下文，不接受载荷自报身份；按「标签＋子命令＋参数」默认拒绝，`prototype_frame` 一并补守卫；`menu` 无聊天输入功能，不得因写法继承 `set_draft`/`send`。
+- `open_panel` 严格限制为 `memory`/`presets`；素材读取与播放沿用现有资源范围限制；聊天与选项数据事件定向发给目标窗口，不做全局广播。
+- bubble 与主窗共用草稿的规则须明确：从 bubble 打开主聊天时关闭 bubble，避免两个编辑入口无规则互相覆盖；撤权清空与迟到回包隔离必须覆盖长期隐藏的 WebView。
+- 原生冒烟必须包含：主窗隐藏时发送且主窗保持隐藏、撤权后拒绝发送、越权命令拒绝、窗口重建后首次打开、边缘与 DPI 定位、单击无动作／双击气泡／右键菜单，以及原有拖动、alpha 命中、播放行为不回退。
+
+验收映射（按计划 `docs/AGENT-MEMORY-PLAN.md:78`）：
+
+- Rust：9 个 invoke 的标签/子命令矩阵测试；`prototype_frame` 补守卫；按窗口收窄的快照视图；新窗口子命令分支；`menu` 退出上下文取宿主快照；关闭事件隐藏而非吞掉。
+- 前端：双击开气泡、单击无动作、拖动不回退；气泡 `set_draft`/`send` 回执与主窗同步；Unknown 不重发；撤权清空与迟到回包隔离；菜单方向键/Enter/Esc 与边缘方向；选项气泡数字键/12 秒/互斥/生产无入口。
+- 原生冒烟：双击开气泡、气泡发送后主窗同步、右键菜单键盘操作、撤权后气泡清空且迟到回包不复活、气泡打开时退出受保护，加上文补充约束所列各项。
+
 ## 诊断日志台与说明字修正（2026-10-25）
 
 应用户反馈修正模型表单说明文字：原两行 API Key/外传许可说明与建伙伴、改名、诊断引言共 5 行裸 `p.muted` 继承根字号且带浏览器默认边距，统一归位 `.panel-note`（11px、1.8 行高、零边距）；其余 `p.muted` 逐条审定为状态/错误/占位文字并写入受控清单契约，今后新增裸 `p.muted` 将直接挂测试。运行诊断页按用户要求由四列表格改为瀑布滚动日志台：`role="log"` 有界 40vh 滚动容器、系统等宽字体逐行渲染（序号/运行/事件/状态，状态按语义着色且始终保留文字），最新在底部、贴底自动吸附，上翻暂停并浮现「回到最新」入口，程序平滑滚动豁免避免动画被误判为用户上翻，prefers-reduced-motion 一律瞬时滚动；吸附判定收口为 `core/diagnosticsFeed` 纯函数并配 6 项回归。数据仍只用快照既有 diagnostics 数组，无轮询、新 IPC 或新增采集/导出/持久化权限。施工与测试由队员完成，领队逐块审查 diff 后合入并独立复跑：vue-tsc 通过、node:test 301/301、生产构建通过；release 宿主已重嵌新前端并刷新 target/ui-test 测试入口。真窗冒烟与 Rust 全链门本轮未重跑，沿用此前证据。

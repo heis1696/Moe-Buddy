@@ -1,0 +1,1401 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Moe Buddy · 前端重构预览 v2（合成数据，非业务实现）</title>
+<style>
+/* 伙伴色相驱动整套主题：切换伙伴时只改 --h，其余令牌全部派生。 */
+@property --h { syntax: '<number>'; inherits: true; initial-value: 150; }
+:root, .themed {
+  --h: 150; --cm: 1;
+  --font: 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', system-ui, sans-serif;
+  --mono: 'Cascadia Mono', Consolas, monospace;
+  --bg: oklch(0.985 0.005 var(--h));
+  --panel: oklch(1 0 0);
+  --rail: oklch(0.945 calc(0.016 * var(--cm)) var(--h));
+  --side: oklch(0.972 calc(0.01 * var(--cm)) var(--h));
+  --hover: oklch(0.94 0.014 var(--h));
+  --ink: oklch(0.26 0.018 var(--h));
+  --ink-2: oklch(0.47 0.014 var(--h));
+  --ink-3: oklch(0.63 0.01 var(--h));
+  --line: oklch(0.915 0.01 var(--h));
+  --line-2: oklch(0.87 0.014 var(--h));
+  --accent: oklch(0.53 calc(0.095 * var(--cm)) var(--h));
+  --accent-hi: oklch(0.47 calc(0.1 * var(--cm)) var(--h));
+  --on-accent: oklch(0.99 0.01 var(--h));
+  --accent-soft: oklch(0.948 calc(0.03 * var(--cm)) var(--h));
+  --accent-line: oklch(0.84 calc(0.06 * var(--cm)) var(--h));
+  --pet-body: oklch(0.93 0.045 var(--h));
+  --pet-line: oklch(0.55 0.06 var(--h));
+  --warn: oklch(0.52 0.1 70); --warn-soft: oklch(0.965 0.035 85);
+  --danger: oklch(0.53 0.15 28); --danger-soft: oklch(0.965 0.022 28);
+  --ok: oklch(0.55 0.11 150);
+  --r-lg: 14px; --r-md: 10px; --r-sm: 7px;
+  --shadow-1: 0 1px 2px oklch(0.3 0.02 var(--h) / 0.06);
+  --shadow-2: 0 8px 28px oklch(0.3 0.03 var(--h) / 0.12), 0 1px 3px oklch(0.3 0.02 var(--h) / 0.08);
+  --ease: cubic-bezier(.2,.7,.2,1);
+  transition: --h .5s var(--ease);
+}
+[data-theme='dark'], [data-theme='dark'] .themed {
+  --bg: oklch(0.205 0.01 var(--h));
+  --panel: oklch(0.235 0.012 var(--h));
+  --rail: oklch(0.17 0.012 var(--h));
+  --side: oklch(0.19 0.011 var(--h));
+  --hover: oklch(0.27 0.014 var(--h));
+  --ink: oklch(0.93 0.01 var(--h));
+  --ink-2: oklch(0.76 0.012 var(--h));
+  --ink-3: oklch(0.6 0.01 var(--h));
+  --line: oklch(0.29 0.012 var(--h));
+  --line-2: oklch(0.35 0.014 var(--h));
+  --accent: oklch(0.74 calc(0.1 * var(--cm)) var(--h));
+  --accent-hi: oklch(0.8 0.1 var(--h));
+  --on-accent: oklch(0.2 0.03 var(--h));
+  --accent-soft: oklch(0.3 calc(0.04 * var(--cm)) var(--h));
+  --accent-line: oklch(0.45 0.06 var(--h));
+  --pet-body: oklch(0.82 0.05 var(--h));
+  --pet-line: oklch(0.45 0.05 var(--h));
+  --warn: oklch(0.8 0.1 80); --warn-soft: oklch(0.3 0.04 80);
+  --danger: oklch(0.72 0.14 28); --danger-soft: oklch(0.3 0.05 28);
+  --shadow-2: 0 10px 30px oklch(0 0 0 / 0.45);
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; height: 100%; }
+body { font: 13.5px/1.55 var(--font); color: var(--ink); background: oklch(0.9 0.01 var(--h)); display: grid; place-items: center; overflow: hidden; }
+[data-theme='dark'] body { background: oklch(0.12 0.01 var(--h)); }
+button, input, textarea, select { font: inherit; color: inherit; }
+button { cursor: pointer; border: 0; background: none; padding: 0; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-sm); }
+svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+
+/* 预览外框：模拟 960×720 默认窗口，可拖右下角改尺寸检验收缩。 */
+.frame { width: min(1180px, 96vw); height: min(760px, 92vh); min-width: 640px; min-height: 480px; resize: both; overflow: hidden;
+  background: var(--bg); border-radius: 12px; box-shadow: 0 30px 80px oklch(0.2 0.03 var(--h) / .28), 0 0 0 1px var(--line-2);
+  display: grid; grid-template-columns: 64px 232px 1fr; position: relative; }
+
+/* ① 伙伴轨：多桌宠的一级切换 */
+.rail { background: var(--rail); display: flex; flex-direction: column; align-items: center; padding: 12px 0; gap: 8px; border-right: 1px solid var(--line); }
+.mark { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; color: var(--accent); margin-bottom: 4px; }
+.rail-sep { width: 24px; height: 1px; background: var(--line-2); margin: 4px 0; }
+.pet-btn { position: relative; width: 42px; height: 42px; border-radius: 14px; display: grid; place-items: center;
+  background: oklch(0.93 0.04 var(--ph)); transition: border-radius .2s var(--ease), transform .2s var(--ease); }
+[data-theme='dark'] .pet-btn { background: oklch(0.32 0.04 var(--ph)); }
+.pet-btn svg { width: 34px; height: 34px; }
+.pet-btn:hover { border-radius: 12px; transform: translateY(-1px); }
+.pet-btn::before { content: ''; position: absolute; left: -11px; width: 4px; height: 8px; border-radius: 0 4px 4px 0; background: var(--ink); opacity: 0; transition: .2s var(--ease); }
+.pet-btn:hover::before { opacity: .5; }
+.pet-btn[aria-current='true']::before { opacity: 1; height: 26px; }
+.pet-btn[aria-current='true'] { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px oklch(0.62 0.09 var(--ph)); }
+.pet-state { position: absolute; right: -2px; bottom: -2px; width: 12px; height: 12px; border-radius: 50%; border: 2.5px solid var(--rail); background: var(--ink-3); }
+.pet-state.on { background: var(--ok); }
+.pet-state.away { background: transparent; border-color: var(--rail); box-shadow: inset 0 0 0 2px var(--ink-3); }
+.rail-btn { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; color: var(--ink-2); transition: background .15s; }
+.rail-btn:hover { background: var(--hover); color: var(--ink); }
+.rail-btn[aria-current='true'] { background: var(--panel); color: var(--accent); box-shadow: var(--shadow-1); }
+.rail-btn.add { border: 1.5px dashed var(--line-2); }
+.rail-grow { flex: 1; }
+.tip { position: relative; }
+.tip[data-tip]:hover::after { content: attr(data-tip); position: absolute; left: calc(100% + 10px); top: 50%; transform: translateY(-50%);
+  white-space: nowrap; background: var(--ink); color: var(--bg); font-size: 12px; padding: 4px 8px; border-radius: 6px; z-index: 30; pointer-events: none; }
+
+/* ② 伙伴上下文栏：所有功能都挂在“当前伙伴”名下 */
+.side { background: var(--side); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-width: 0; }
+.who { padding: 16px 16px 12px; display: flex; gap: 10px; align-items: center; }
+.who .name { font-weight: 650; font-size: 15px; letter-spacing: .01em; }
+.who .sub { color: var(--ink-3); font-size: 12px; display: flex; align-items: center; gap: 6px; }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); display: inline-block; }
+.nav { padding: 4px 8px; display: grid; gap: 1px; }
+.nav button { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border-radius: var(--r-sm); color: var(--ink-2); text-align: left; }
+.nav button:hover { background: var(--hover); color: var(--ink); }
+.nav button[aria-current='page'] { background: var(--panel); color: var(--ink); font-weight: 600; box-shadow: var(--shadow-1); }
+.nav button[aria-current='page'] svg { color: var(--accent); }
+.nav .kbd { margin-left: auto; opacity: 0; transition: opacity .15s; }
+.nav:hover .kbd, .nav:focus-within .kbd { opacity: 1; }
+.kbd { font: 11px var(--mono); color: var(--ink-3); border: 1px solid var(--line-2); border-bottom-width: 2px; border-radius: 5px; padding: 0 5px; }
+.side-label { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px 6px; font-size: 11.5px; color: var(--ink-3); letter-spacing: .04em; }
+.side-label button { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; color: var(--ink-2); }
+.side-label button:hover { background: var(--hover); }
+.sessions { flex: 1; overflow: auto; padding: 0 8px 8px; }
+.sess { width: 100%; display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; padding: 8px 10px; border-radius: var(--r-sm); text-align: left; }
+.sess:hover { background: var(--hover); }
+.sess[aria-current='true'] { background: var(--accent-soft); }
+.sess .t { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sess .m { font-size: 11.5px; color: var(--ink-3); }
+.sess .badge { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
+.sess .m { grid-column: 1; }
+.sess.archived .t { color: var(--ink-3); }
+.side-foot { border-top: 1px solid var(--line); padding: 10px 12px; display: flex; gap: 8px; align-items: center; color: var(--ink-3); font-size: 12px; }
+/* ③ 工作区 */
+.main { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); }
+.top { height: 52px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 16px 0 22px; border-bottom: 1px solid var(--line); }
+.top h1 { font-size: 14.5px; font-weight: 650; margin: 0; }
+.top .crumb { color: var(--ink-3); font-size: 12.5px; }
+.top .sp { flex: 1; }
+.chip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 999px; font-size: 12px; color: var(--ink-2); background: var(--panel); border: 1px solid var(--line); white-space: nowrap; }
+.chip.local svg { color: var(--ink-3); }
+.chip.out { color: var(--warn); background: var(--warn-soft); border-color: transparent; }
+.chip.pending::before { content: ''; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--accent-line); border-top-color: var(--accent); animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(1turn); } }
+.icon-btn { width: 32px; height: 32px; border-radius: var(--r-sm); display: grid; place-items: center; color: var(--ink-2); }
+.icon-btn:hover { background: var(--hover); color: var(--ink); }
+.search-btn { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px 0 10px; border-radius: var(--r-sm); border: 1px solid var(--line); background: var(--panel); color: var(--ink-3); font-size: 12.5px; min-width: 150px; }
+.search-btn .kbd { margin-left: auto; }
+.page { flex: 1; min-height: 0; display: none; }
+.page.on { display: flex; animation: enter .28s var(--ease); }
+@keyframes enter { from { opacity: 0; transform: translateY(4px); } }
+
+/* 横幅：全局状态统一一种语法，按严重度着色，带图标不只靠颜色 */
+.banner { margin: 12px 22px 0; display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: var(--r-md); font-size: 12.5px; background: var(--warn-soft); color: var(--warn); }
+.banner.err { background: var(--danger-soft); color: var(--danger); }
+.banner b { color: var(--ink); font-weight: 600; }
+.banner .act { margin-left: auto; white-space: nowrap; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+
+/* 聊天 */
+.chat { flex-direction: column; }
+.stream { flex: 1; overflow: auto; padding: 24px 0 12px; scroll-behavior: smooth; }
+.col { max-width: 700px; margin: 0 auto; padding: 0 28px; }
+.day { text-align: center; color: var(--ink-3); font-size: 11.5px; margin: 6px 0 18px; }
+.msg { display: flex; gap: 12px; margin-bottom: 18px; }
+.msg .av { width: 30px; height: 30px; flex: none; border-radius: 10px; display: grid; place-items: center; background: var(--accent-soft); }
+.msg .av svg { width: 26px; height: 26px; }
+.msg .who-l { font-size: 12px; color: var(--ink-3); margin-bottom: 3px; }
+.msg .who-l b { color: var(--ink); font-weight: 600; margin-right: 6px; }
+.msg p { margin: 0; white-space: pre-wrap; }
+.msg.me { justify-content: flex-end; }
+.msg.me .body { max-width: 78%; background: var(--accent-soft); padding: 9px 13px; border-radius: 14px 14px 4px 14px; }
+.msg.sys { justify-content: center; }
+.msg.sys .body { font-size: 12px; color: var(--ink-3); border: 1px dashed var(--line-2); border-radius: 999px; padding: 3px 12px; }
+.msg.unknown .body { border-left: 2px solid var(--warn); padding-left: 10px; }
+.state-line { font-size: 11.5px; color: var(--ink-3); margin-top: 4px; display: flex; gap: 6px; align-items: center; }
+.state-line.warn { color: var(--warn); }
+.typing span { display: inline-block; width: 5px; height: 5px; margin-right: 3px; border-radius: 50%; background: var(--ink-3); animation: blink 1.2s infinite; }
+.typing span:nth-child(2) { animation-delay: .15s; } .typing span:nth-child(3) { animation-delay: .3s; }
+@keyframes blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
+.composer-wrap { flex: none; padding: 8px 0 16px; }
+.composer { border: 1px solid var(--line-2); background: var(--panel); border-radius: var(--r-lg); box-shadow: var(--shadow-1); transition: border-color .15s, box-shadow .15s; }
+.composer:focus-within { border-color: var(--accent-line); box-shadow: 0 0 0 4px var(--accent-soft); }
+.composer textarea { display: block; width: 100%; border: 0; outline: 0; resize: none; background: transparent; padding: 12px 14px 4px; min-height: 48px; max-height: 160px; }
+.composer-bar { display: flex; align-items: center; gap: 8px; padding: 6px 8px 8px 12px; }
+.composer-bar .hint { color: var(--ink-3); font-size: 11.5px; }
+.composer-bar .sp { flex: 1; }
+.trust { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--ink-3); height: 26px; padding: 0 8px; border-radius: 6px; }
+.trust:hover { background: var(--hover); color: var(--ink-2); }
+.send { height: 32px; padding: 0 12px; border-radius: 9px; background: var(--accent); color: var(--on-accent); display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 12.5px; transition: background .15s, opacity .15s; }
+.send:hover { background: var(--accent-hi); }
+.send:disabled { opacity: .4; cursor: not-allowed; }
+.empty { margin: 12vh auto 0; text-align: center; max-width: 380px; color: var(--ink-2); }
+.empty svg.big { width: 96px; height: 96px; }
+.empty h2 { font-size: 17px; margin: 8px 0 4px; color: var(--ink); }
+.starter { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 14px; }
+.starter button { border: 1px solid var(--line-2); border-radius: 999px; padding: 5px 12px; font-size: 12.5px; color: var(--ink-2); background: var(--panel); }
+.starter button:hover { border-color: var(--accent-line); color: var(--ink); }
+/* 管理页通用：左列表 + 右检视，一页一个主任务 */
+.scroll { flex: 1; overflow: auto; }
+.wrap { max-width: 880px; margin: 0 auto; padding: 22px 28px 40px; }
+.lead { display: flex; align-items: flex-end; gap: 12px; margin-bottom: 18px; }
+.lead h2 { margin: 0; font-size: 20px; font-weight: 650; letter-spacing: -.005em; }
+.lead p { margin: 2px 0 0; color: var(--ink-2); }
+.lead .sp { flex: 1; }
+.btn { height: 32px; padding: 0 12px; border-radius: 9px; display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 550; border: 1px solid var(--line-2); background: var(--panel); white-space: nowrap; }
+.btn:hover { border-color: var(--accent-line); }
+.btn.primary { background: var(--accent); border-color: transparent; color: var(--on-accent); }
+.btn.primary:hover { background: var(--accent-hi); }
+.btn.ghost { border-color: transparent; background: transparent; color: var(--ink-2); }
+.btn.ghost:hover { background: var(--hover); color: var(--ink); }
+.btn.danger { background: var(--danger); color: oklch(0.99 0 0); border-color: transparent; }
+.btn.danger-text { color: var(--danger); border-color: transparent; background: transparent; }
+.btn.danger-text:hover { background: var(--danger-soft); }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-lg); }
+.card + .card { margin-top: 14px; }
+.card-h { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+.card-h h3 { margin: 0; font-size: 13.5px; font-weight: 650; }
+.card-h .sp { flex: 1; }
+.card-b { padding: 16px; }
+.muted { color: var(--ink-3); font-size: 12px; }
+.field { display: grid; gap: 6px; margin-bottom: 14px; }
+.field label { font-size: 12px; font-weight: 600; color: var(--ink-2); }
+.field .help { font-size: 11.5px; color: var(--ink-3); }
+.input { width: 100%; height: 34px; padding: 0 11px; border-radius: var(--r-sm); border: 1px solid var(--line-2); background: var(--bg); outline: 0; transition: border-color .15s, box-shadow .15s; }
+textarea.input { height: auto; padding: 9px 11px; resize: vertical; }
+.input:focus { border-color: var(--accent-line); box-shadow: 0 0 0 3px var(--accent-soft); background: var(--panel); }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
+.seg { display: inline-flex; padding: 2px; border-radius: 9px; background: var(--hover); }
+.seg button { height: 26px; padding: 0 10px; border-radius: 7px; font-size: 12px; color: var(--ink-2); }
+.seg button[aria-pressed='true'] { background: var(--panel); color: var(--ink); box-shadow: var(--shadow-1); font-weight: 600; }
+
+/* 发送许可：最关键的信任开关，单独做成显眼的块 */
+.consent { display: flex; gap: 14px; align-items: flex-start; padding: 14px 16px; border-radius: var(--r-md); border: 1px solid var(--line-2); background: var(--bg); }
+.consent.on { border-color: oklch(0.82 0.08 70); background: var(--warn-soft); }
+.switch { position: relative; width: 36px; height: 20px; flex: none; border-radius: 999px; background: var(--line-2); transition: background .2s; margin-top: 2px; }
+.switch::after { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: oklch(1 0 0); box-shadow: var(--shadow-1); transition: transform .2s var(--ease); }
+.switch[aria-checked='true'] { background: var(--warn); }
+.switch[aria-checked='true']::after { transform: translateX(16px); }
+.consent ul { margin: 6px 0 0; padding-left: 16px; color: var(--ink-2); font-size: 12px; }
+
+/* 记忆 */
+.mem-tools { display: flex; gap: 8px; margin-bottom: 12px; }
+.mem-tools .input { flex: 1; }
+.mem-list { list-style: none; margin: 0; padding: 0; }
+.mem { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; padding: 13px 16px; border-bottom: 1px solid var(--line); }
+.mem:last-child { border-bottom: 0; }
+.mem p, .mem .meta { margin: 0; grid-column: 1; }
+.mem .meta { font-size: 11.5px; color: var(--ink-3); display: flex; gap: 10px; }
+.mem .ops { grid-column: 2; grid-row: 1 / span 2; display: flex; gap: 2px; opacity: 0; transition: opacity .15s; align-self: center; }
+.mem:hover .ops, .mem:focus-within .ops { opacity: 1; }
+.mem.editing { background: var(--accent-soft); }
+.quick-add { display: flex; gap: 8px; align-items: center; padding: 10px 10px 10px 14px; border: 1px dashed var(--line-2); border-radius: var(--r-md); margin-bottom: 14px; }
+.quick-add input { flex: 1; border: 0; outline: 0; background: transparent; }
+
+/* 伙伴档案 */
+.profile-hero { display: grid; grid-template-columns: 148px 1fr; gap: 22px; align-items: center; margin-bottom: 18px; }
+.stage { aspect-ratio: 1; border-radius: 18px; display: grid; place-items: center; position: relative;
+  background: radial-gradient(circle at 50% 70%, var(--accent-soft), transparent 70%), var(--panel); border: 1px solid var(--line); }
+.stage svg { width: 112px; height: 112px; animation: bob 3.2s ease-in-out infinite; }
+@keyframes bob { 50% { transform: translateY(-4px); } }
+.swatches { display: flex; gap: 8px; }
+.swatches button { width: 22px; height: 22px; border-radius: 50%; background: oklch(0.62 0.1 var(--sh)); box-shadow: inset 0 0 0 2px oklch(1 0 0 / .4); }
+.swatches button[aria-pressed='true'] { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px oklch(0.62 0.1 var(--sh)); }
+.kv { display: grid; grid-template-columns: 120px 1fr; gap: 8px 12px; font-size: 12.5px; }
+.kv dt { color: var(--ink-3); } .kv dd { margin: 0; font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
+details.more summary { cursor: pointer; color: var(--ink-2); font-size: 12.5px; list-style: none; display: flex; align-items: center; gap: 6px; }
+details.more summary::before { content: '›'; transition: transform .15s; display: inline-block; }
+details.more[open] summary::before { transform: rotate(90deg); }
+details.more[open] .kv { margin-top: 12px; }
+
+/* 外观 */
+.drop { border: 1.5px dashed var(--line-2); border-radius: var(--r-md); padding: 22px; text-align: center; color: var(--ink-2); transition: .15s; }
+.drop:hover { border-color: var(--accent-line); background: var(--accent-soft); }
+.actions-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.player { display: flex; gap: 6px; align-items: center; padding: 6px; border-radius: 10px; background: var(--hover); }
+.player .icon-btn { width: 30px; height: 30px; }
+.player .icon-btn[aria-pressed='true'] { background: var(--panel); color: var(--accent); box-shadow: var(--shadow-1); }
+/* 诊断 */
+.filters { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
+.tl { list-style: none; margin: 0; padding: 0; font-size: 12.5px; }
+.tl li { display: grid; grid-template-columns: 68px 92px 1fr auto; gap: 12px; align-items: center; padding: 9px 16px; border-bottom: 1px solid var(--line); }
+.tl li:last-child { border-bottom: 0; }
+.tl .seq { font-family: var(--mono); color: var(--ink-3); font-size: 11.5px; }
+.tl .run { font-family: var(--mono); font-size: 11.5px; color: var(--ink-2); }
+.tl li.gap { background: repeating-linear-gradient(-45deg, transparent 0 6px, var(--hover) 6px 12px); color: var(--ink-2); grid-template-columns: 68px 1fr; }
+.tag { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: var(--hover); color: var(--ink-2); }
+.tag::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.tag.ok { color: var(--ok); background: oklch(0.95 0.04 150); }
+.tag.warn { color: var(--warn); background: var(--warn-soft); }
+.tag.err { color: var(--danger); background: var(--danger-soft); }
+[data-theme='dark'] .tag.ok { background: oklch(0.3 0.05 150); }
+
+/* 命令面板 / 对话框 */
+.scrim { position: absolute; inset: 0; background: oklch(0.2 0.02 var(--h) / .28); backdrop-filter: blur(2px); display: none; z-index: 40; }
+.scrim.on { display: grid; place-items: start center; padding-top: 90px; animation: fade .15s; }
+.scrim.center.on { place-items: center; padding: 0; }
+@keyframes fade { from { opacity: 0; } }
+.palette { width: min(520px, 90%); background: var(--panel); border-radius: var(--r-lg); box-shadow: var(--shadow-2); overflow: hidden; border: 1px solid var(--line); }
+.palette input { width: 100%; height: 48px; border: 0; outline: 0; padding: 0 16px; background: transparent; font-size: 14px; border-bottom: 1px solid var(--line); }
+.palette ul { list-style: none; margin: 0; padding: 6px; max-height: 320px; overflow: auto; }
+.palette li { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: var(--r-sm); cursor: pointer; }
+.palette li[aria-selected='true'] { background: var(--accent-soft); }
+.palette li .muted { margin-left: auto; }
+.palette .grp { font-size: 11px; color: var(--ink-3); padding: 8px 10px 4px; cursor: default; }
+.dialog { width: min(420px, 90%); background: var(--panel); border-radius: var(--r-lg); box-shadow: var(--shadow-2); padding: 20px; border: 1px solid var(--line); }
+.dialog h2 { margin: 0 0 6px; font-size: 15px; }
+.dialog p { margin: 0 0 16px; color: var(--ink-2); }
+.dialog .row { display: flex; justify-content: flex-end; gap: 8px; }
+.toast { position: absolute; left: 50%; bottom: 22px; transform: translate(-50%, 20px); opacity: 0; background: var(--ink); color: var(--bg); padding: 8px 14px; border-radius: 10px; font-size: 12.5px; transition: .25s var(--ease); pointer-events: none; z-index: 50; }
+.toast.on { transform: translate(-50%, 0); opacity: 1; }
+
+/* 预览控制台：不属于产品，仅供评审切换场景 */
+.dock { position: fixed; right: 14px; top: 14px; width: 300px; max-height: calc(100vh - 28px); overflow: auto; background: oklch(0.99 0 0 / .92); backdrop-filter: blur(10px);
+  border: 1px solid oklch(0.85 0 0); border-radius: 12px; padding: 14px; font-size: 12px; color: oklch(0.3 0 0); box-shadow: 0 10px 30px oklch(0 0 0 / .12); z-index: 100; }
+.dock h4 { margin: 0 0 8px; font-size: 12px; letter-spacing: .04em; color: oklch(0.5 0 0); }
+.dock section + section { margin-top: 14px; padding-top: 12px; border-top: 1px solid oklch(0.9 0 0); }
+.dock label { display: flex; gap: 8px; align-items: center; margin: 4px 0; cursor: pointer; }
+.dock ol { margin: 0; padding-left: 18px; line-height: 1.6; }
+.dock .x { float: right; font-size: 16px; line-height: 1; color: oklch(0.5 0 0); }
+.dock-min { position: fixed; right: 14px; top: 14px; z-index: 100; display: none; background: oklch(0.2 0 0); color: white; border-radius: 999px; padding: 6px 12px; font-size: 12px; }
+
+/* ===== v2：桌面场景 + 主窗口 ===== */
+.grid2 { align-items: start; }
+.lead > div:first-child { flex: 1; min-width: 0; }
+body { display: block; background: none; }
+.desk { position: fixed; inset: 0; background:
+  radial-gradient(1200px 700px at 78% 20%, oklch(0.86 0.04 230), transparent 60%),
+  radial-gradient(900px 600px at 10% 90%, oklch(0.84 0.05 300), transparent 60%), oklch(0.8 0.03 250); }
+[data-theme='dark'] .desk { background: radial-gradient(1200px 700px at 78% 20%, oklch(0.32 0.04 250), transparent 60%), oklch(0.18 0.02 260); }
+.taskbar { position: fixed; left: 0; right: 0; bottom: 0; height: 44px; background: oklch(0.97 0.005 250 / .78); backdrop-filter: blur(16px);
+  display: flex; align-items: center; justify-content: center; gap: 6px; border-top: 1px solid oklch(1 0 0 / .5); z-index: 5; }
+[data-theme='dark'] .taskbar { background: oklch(0.2 0.01 260 / .8); border-color: oklch(1 0 0 / .08); }
+.tb-app { width: 36px; height: 36px; border-radius: 8px; display: grid; place-items: center; color: oklch(0.4 0.02 250); }
+.tb-app:hover { background: oklch(1 0 0 / .6); }
+.tb-app.on { position: relative; } .tb-app.on::after { content: ''; position: absolute; bottom: 2px; width: 14px; height: 3px; border-radius: 2px; background: var(--accent); }
+.tray { position: absolute; right: 14px; display: flex; gap: 4px; align-items: center; font-size: 12px; color: oklch(0.35 0.02 250); }
+[data-theme='dark'] .tray, [data-theme='dark'] .tb-app { color: oklch(0.85 0.01 250); }
+
+/* 桌宠本体：透明窗口里的形象，选中时出现柔和地影 */
+.dpet { position: fixed; width: 104px; height: 104px; cursor: grab; z-index: 20; user-select: none; touch-action: none; }
+.dpet svg, .dpet img { width: 100%; height: 100%; object-fit: contain; filter: drop-shadow(0 6px 10px oklch(0.2 0.03 var(--h) / .25)); animation: bob 3.4s ease-in-out infinite; }
+.dpet.paused svg, .dpet.paused img { animation-play-state: paused; }
+.dpet.dragging { cursor: grabbing; } .dpet.dragging svg { animation: none; transform: scale(1.06); }
+.dpet .nm { position: absolute; left: 50%; bottom: -6px; transform: translateX(-50%); font-size: 11px; padding: 1px 8px; border-radius: 999px;
+  background: oklch(1 0 0 / .85); color: oklch(0.35 0.03 var(--h)); opacity: 0; transition: opacity .2s; white-space: nowrap; }
+.dpet:hover .nm, .dpet:focus-visible .nm { opacity: 1; }
+.dpet .zz { position: absolute; right: 4px; top: 0; font-size: 12px; color: oklch(0.45 0.05 var(--h)); }
+
+/* 主窗口：可关闭、可拖动标题栏 */
+.frame { position: fixed; left: 3vw; top: 4vh; width: min(1080px, 72vw); height: min(780px, 86vh); z-index: 10; transition: opacity .2s, transform .2s var(--ease); }
+.frame.closed { opacity: 0; transform: scale(.98) translateY(8px); pointer-events: none; }
+.winbar { position: absolute; right: 8px; top: 10px; display: flex; gap: 2px; z-index: 3; }
+.winbar button { width: 30px; height: 28px; border-radius: 6px; color: var(--ink-3); display: grid; place-items: center; }
+.winbar button:hover { background: var(--hover); color: var(--ink); }
+.top { padding-right: 90px; cursor: default; }
+
+/* 快捷气泡聊天：双击桌宠弹出，贴着桌宠，不抢主窗 */
+.bubble { position: fixed; width: 330px; z-index: 60; display: none; flex-direction: column; background: var(--panel); color: var(--ink);
+  border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow-2); overflow: hidden; }
+.bubble.on { display: flex; animation: pop .18s var(--ease); }
+@keyframes pop { from { opacity: 0; transform: translateY(6px) scale(.98); } }
+.bubble .bh { display: flex; align-items: center; gap: 8px; padding: 10px 10px 8px 12px; font-size: 12.5px; }
+.bubble .bh b { font-size: 13px; } .bubble .bh .sp { flex: 1; }
+.bubble .bh .icon-btn { width: 26px; height: 26px; }
+.bubble .bl { max-height: 220px; overflow: auto; padding: 4px 14px 8px; display: grid; gap: 8px; font-size: 13px; }
+.bubble .bl .me { justify-self: end; background: var(--accent-soft); padding: 6px 10px; border-radius: 12px 12px 4px 12px; max-width: 85%; }
+.bubble .bl .pet { max-width: 92%; }
+.bubble form { display: flex; gap: 6px; align-items: flex-end; margin: 0 8px 8px; padding: 6px 6px 6px 10px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--bg); }
+.bubble form:focus-within { border-color: var(--accent-line); box-shadow: 0 0 0 3px var(--accent-soft); }
+.bubble textarea { flex: 1; border: 0; outline: 0; resize: none; background: transparent; max-height: 90px; min-height: 22px; padding: 3px 0; }
+.bubble .send { height: 28px; padding: 0 9px; }
+.bubble .bf { display: flex; justify-content: space-between; padding: 0 14px 10px; font-size: 11px; color: var(--ink-3); }
+/* 右键 OSD：顶部状态头 + 可多级展开的级联菜单 */
+.osd { position: fixed; z-index: 70; display: none; }
+.osd.on { display: block; animation: pop .14s var(--ease); }
+.menu { position: absolute; min-width: 196px; padding: 5px; border-radius: 12px; background: color-mix(in oklch, var(--panel) 88%, transparent);
+  backdrop-filter: blur(18px) saturate(1.3); border: 1px solid var(--line); box-shadow: var(--shadow-2); color: var(--ink); font-size: 13px; }
+.osd-head { padding: 8px 9px 9px; border-bottom: 1px solid var(--line); margin: -5px -5px 5px; display: grid; gap: 7px; }
+.osd-head .r { display: flex; align-items: center; gap: 8px; }
+.osd-head b { font-size: 13.5px; }
+.meter { display: grid; grid-template-columns: 34px 1fr 26px; gap: 6px; align-items: center; font-size: 11px; color: var(--ink-3); }
+.meter i { height: 4px; border-radius: 4px; background: var(--hover); overflow: hidden; display: block; }
+.meter i::after { content: ''; display: block; height: 100%; width: var(--v); background: var(--accent); border-radius: 4px; }
+.mi { display: flex; align-items: center; gap: 9px; width: 100%; height: 30px; padding: 0 9px; border-radius: 7px; text-align: left; position: relative; white-space: nowrap; }
+.mi:hover, .mi.open, .mi:focus-visible { background: var(--accent-soft); outline: none; }
+.mi .k { margin-left: auto; color: var(--ink-3); font-size: 11.5px; padding-left: 14px; }
+.mi .arr { margin-left: auto; color: var(--ink-3); padding-left: 14px; }
+.mi .chk { width: 14px; color: var(--accent); }
+.mi.danger { color: var(--danger); } .mi.danger:hover { background: var(--danger-soft); }
+.mi[aria-disabled='true'] { color: var(--ink-3); cursor: default; } .mi[aria-disabled='true']:hover { background: none; }
+.msep { height: 1px; background: var(--line); margin: 4px 6px; }
+.mlabel { font-size: 11px; color: var(--ink-3); padding: 5px 9px 2px; }
+
+/* 选项气泡：桌宠主动提问，2–4 个可点选项，独立于聊天气泡 */
+.choice { position: fixed; z-index: 55; display: none; width: 248px; color: var(--ink); }
+.choice.on { display: block; animation: pop .2s var(--ease); }
+.choice .say { background: var(--panel); border: 1px solid var(--line); border-radius: 16px 16px 16px 6px; padding: 10px 12px; box-shadow: var(--shadow-2); font-size: 13px; position: relative; }
+.choice .say .x { position: absolute; right: 6px; top: 6px; width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; color: var(--ink-3); }
+.choice .say .x:hover { background: var(--hover); }
+.choice .say b { display: block; font-size: 11.5px; color: var(--ink-3); font-weight: 600; margin-bottom: 2px; }
+.choice .opts { display: grid; gap: 6px; margin-top: 8px; }
+.choice .opt { display: flex; align-items: center; gap: 8px; text-align: left; padding: 7px 11px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line-2);
+  box-shadow: var(--shadow-1); font-size: 12.5px; transition: transform .15s var(--ease), border-color .15s; animation: pop .22s var(--ease) both; }
+.choice .opt:nth-child(2) { animation-delay: .05s; } .choice .opt:nth-child(3) { animation-delay: .1s; } .choice .opt:nth-child(4) { animation-delay: .15s; }
+.choice .opt:hover, .choice .opt:focus-visible { border-color: var(--accent-line); transform: translateX(3px); }
+.choice .opt .n { font: 11px var(--mono); color: var(--ink-3); width: 12px; }
+.choice .opt.free { background: color-mix(in oklch, var(--panel) 72%, transparent); border-style: dashed; box-shadow: none; color: var(--ink-2); }
+.choice .timer { height: 2px; border-radius: 2px; background: var(--accent-line); margin-top: 8px; transform-origin: left; animation: shrink 12s linear forwards; }
+@keyframes shrink { to { transform: scaleX(0); } }
+.bubble .more-link { font-size: 11.5px; color: var(--ink-3); text-align: center; padding: 2px 0 4px; }
+.bubble .more-link:hover { color: var(--accent); }
+
+/* 页内分段 Tab */
+.tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
+.tabs button { height: 34px; padding: 0 12px; font-size: 13px; color: var(--ink-2); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.tabs button[aria-selected='true'] { color: var(--ink); font-weight: 600; border-bottom-color: var(--accent); }
+.code { font: 12.5px/1.65 var(--mono); tab-size: 2; white-space: pre; min-height: 300px; background: var(--bg); }
+.code-status { display: flex; gap: 8px; align-items: center; font-size: 11.5px; margin-top: 8px; }
+.code-status.ok { color: var(--ok); } .code-status.err { color: var(--danger); }
+.diff { font: 12px/1.7 var(--mono); border-radius: var(--r-md); border: 1px solid var(--line); overflow: hidden; }
+.diff div { padding: 0 12px; } .diff .a { background: oklch(0.95 0.05 150); color: oklch(0.4 0.1 150); } .diff .d { background: var(--danger-soft); color: var(--danger); }
+[data-theme='dark'] .diff .a { background: oklch(0.3 0.05 150); color: oklch(0.85 0.08 150); }
+.proposal { border: 1px solid var(--accent-line); background: var(--accent-soft); border-radius: var(--r-lg); padding: 14px 16px; margin-bottom: 14px; }
+
+/* 动作 */
+.clip-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.clip { padding: 10px; display: grid; gap: 6px; cursor: pointer; text-align: left; }
+.clip[aria-pressed='true'] { outline: 2px solid var(--accent-line); }
+.clip .thumb { aspect-ratio: 4 / 3; border-radius: 9px; background: var(--hover); display: grid; place-items: center; }
+.clip .thumb svg { width: 52px; height: 52px; }
+.phases { display: flex; gap: 4px; } .phases span { font-size: 10.5px; padding: 0 6px; border-radius: 5px; background: var(--hover); color: var(--ink-2); }
+.bind-row { display: grid; grid-template-columns: 120px 1fr auto; gap: 10px; align-items: center; }
+
+/* 动画工作台：无限画布 + 节点 + 检视器 */
+.studio { display: grid; grid-template-columns: 1fr 260px; width: 100%; height: 100%; min-height: 0; }
+.canvas { position: relative; overflow: hidden; background-color: var(--bg); cursor: grab;
+  background-image: radial-gradient(circle, var(--line-2) 1px, transparent 1.2px); background-size: 20px 20px; }
+.canvas.panning { cursor: grabbing; }
+.canvas .layer { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.canvas svg.wires { position: absolute; left: 0; top: 0; width: 2000px; height: 1200px; overflow: visible; pointer-events: none; }
+.wires path { fill: none; stroke: var(--line-2); stroke-width: 2; }
+.wires path.hot { stroke: var(--accent); stroke-dasharray: 6 5; animation: flow .8s linear infinite; }
+.wires path.bad { stroke: var(--danger); stroke-dasharray: 3 4; }
+@keyframes flow { to { stroke-dashoffset: -22; } }
+.node { position: absolute; width: 172px; background: var(--panel); border: 1px solid var(--line-2); border-radius: 12px; box-shadow: var(--shadow-1); font-size: 12px; cursor: move; user-select: none; }
+.node[aria-selected='true'] { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow-1); }
+.node.running { border-color: var(--accent); }
+.node.running .nh::after { content: '播放中'; margin-left: auto; font-size: 10.5px; color: var(--accent); font-weight: 600; }
+.node.err { border-color: var(--danger); }
+.node .nh { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--line); font-weight: 600; }
+.node .nh i { width: 8px; height: 8px; border-radius: 3px; background: var(--k); }
+.node .nb { padding: 6px 10px 8px; display: grid; gap: 3px; color: var(--ink-2); }
+.node .port { position: absolute; top: 14px; width: 10px; height: 10px; border-radius: 50%; background: var(--panel); border: 2px solid var(--ink-3); }
+.node .port.in { left: -6px; } .node .port.out { right: -6px; }
+.studio-bar { position: absolute; left: 12px; top: 12px; display: flex; gap: 6px; z-index: 2; }
+.studio-bar .grp { display: flex; gap: 2px; padding: 3px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); box-shadow: var(--shadow-1); }
+.studio-bar .icon-btn { width: 28px; height: 28px; }
+.minimap { position: absolute; right: 12px; bottom: 12px; width: 150px; height: 92px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); box-shadow: var(--shadow-1); z-index: 2; }
+.minimap i { position: absolute; width: 16px; height: 8px; border-radius: 2px; background: var(--line-2); }
+.minimap b { position: absolute; border: 1.5px solid var(--accent); border-radius: 4px; }
+.diag-bar { position: absolute; left: 12px; bottom: 12px; z-index: 2; display: flex; gap: 8px; align-items: center; padding: 6px 10px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); font-size: 12px; box-shadow: var(--shadow-1); }
+.inspector { border-left: 1px solid var(--line); background: var(--side); overflow: auto; padding: 16px; }
+.inspector h3 { margin: 0 0 12px; font-size: 13.5px; }
+.palette-nodes { display: grid; gap: 6px; margin-bottom: 16px; }
+.palette-nodes button { display: flex; gap: 8px; align-items: center; padding: 7px 10px; border-radius: 9px; border: 1px dashed var(--line-2); font-size: 12px; text-align: left; }
+.palette-nodes button i { width: 8px; height: 8px; border-radius: 3px; background: var(--k); }
+
+/* 主从两栏（设置 / 资源库通用） */
+.md { display: grid; grid-template-columns: 250px 1fr; height: 100%; min-height: 0; width: 100%; }
+.md-list { border-right: 1px solid var(--line); overflow: auto; padding: 14px 10px; }
+.md-list .hd { display: flex; align-items: center; justify-content: space-between; padding: 0 6px 10px; font-size: 12px; color: var(--ink-3); }
+.md-item { width: 100%; display: grid; grid-template-columns: auto 1fr auto; gap: 2px 10px; align-items: center; padding: 9px 10px; border-radius: var(--r-md); text-align: left; }
+.md-item:hover { background: var(--hover); }
+.md-item[aria-current='true'] { background: var(--panel); box-shadow: var(--shadow-1); outline: 1px solid var(--line); }
+.md-item .t { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.md-item .s { grid-column: 2; font-size: 11.5px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.md-item .ic { grid-row: 1 / span 2; width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; background: var(--hover); color: var(--ink-2); }
+.md-item .end { grid-column: 3; grid-row: 1 / span 2; }
+.md-body { overflow: auto; }
+.md-body .wrap { max-width: 760px; }
+.mini-switch { position: relative; width: 30px; height: 17px; border-radius: 999px; background: var(--line-2); flex: none; transition: background .2s; }
+.mini-switch::after { content: ''; position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%; background: oklch(1 0 0); transition: transform .2s var(--ease); }
+.mini-switch[aria-checked='true'] { background: var(--accent); } .mini-switch[aria-checked='true']::after { transform: translateX(13px); }
+.rows { list-style: none; margin: 0; padding: 0; }
+.rows li { display: flex; align-items: center; gap: 12px; padding: 11px 16px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.rows li:last-child { border-bottom: 0; }
+.rows .grow { flex: 1; min-width: 0; }
+.rows .grow small { display: block; color: var(--ink-3); font-size: 11.5px; }
+.pets-inline { display: inline-flex; }
+.pets-inline span { width: 22px; height: 22px; border-radius: 7px; display: grid; place-items: center; margin-left: -4px; box-shadow: 0 0 0 2px var(--panel); background: oklch(0.93 0.04 var(--ph)); }
+.pets-inline svg { width: 18px; height: 18px; }
+select.input { padding-right: 28px; }
+.stat-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 14px; }
+.stat { padding: 14px; } .stat .v { font-size: 18px; font-weight: 650; } .stat .l { font-size: 11.5px; color: var(--ink-3); }
+.doc { font-family: var(--font); line-height: 1.7; min-height: 220px; }
+.policy { display: inline-flex; padding: 2px; border-radius: 8px; background: var(--hover); }
+.policy button { height: 24px; padding: 0 9px; border-radius: 6px; font-size: 11.5px; color: var(--ink-2); }
+.policy button[aria-pressed='true'] { background: var(--panel); color: var(--ink); font-weight: 600; box-shadow: var(--shadow-1); }
+.policy button[aria-pressed='true'][data-v='deny'] { color: var(--danger); }
+.policy button[aria-pressed='true'][data-v='allow'] { color: var(--warn); }
+.risk { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--hover); color: var(--ink-2); }
+.risk.hi { background: var(--danger-soft); color: var(--danger); } .risk.mid { background: var(--warn-soft); color: var(--warn); }
+.theme-demo { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.theme-demo .card { padding: 12px; display: grid; gap: 8px; justify-items: start; }
+.theme-demo .bar { height: 6px; width: 100%; border-radius: 4px; background: var(--accent); }
+.theme-demo .bar.s { background: var(--accent-soft); width: 70%; }
+.radio-card { display: flex; gap: 10px; padding: 12px; border: 1px solid var(--line-2); border-radius: var(--r-md); cursor: pointer; align-items: flex-start; }
+.radio-card:has(input:checked) { border-color: var(--accent-line); background: var(--accent-soft); }
+.radio-card + .radio-card { margin-top: 8px; }
+.radio-card input { accent-color: var(--accent); margin-top: 3px; }
+/* 窄窗：侧栏收成图标，伙伴轨保留 */
+.frame.narrow { grid-template-columns: 64px 0 1fr; }
+.frame.narrow .side { display: none; }
+@media (max-width: 900px) { .grid2 { grid-template-columns: 1fr; } .profile-hero { grid-template-columns: 1fr; } .stage { max-width: 160px; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M20 11.5a8 8 0 0 1-11.6 7.1L4 20l1.4-4.2A8 8 0 1 1 20 11.5Z"/></symbol>
+    <symbol id="i-mem" viewBox="0 0 24 24"><path d="M12 6c-2-2-6-2-8 0v13c2-2 6-2 8 0 2-2 6-2 8 0V6c-2-2-6-2-8 0Zm0 0v13"/></symbol>
+    <symbol id="i-look" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18c1 0 1.6-.8 1.6-1.7 0-1.2-1-1.6-1-2.6 0-.9.7-1.7 1.7-1.7H17a4 4 0 0 0 4-4C21 6.5 17 3 12 3Z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10.5" cy="7.5" r="1"/><circle cx="15" cy="7.5" r="1"/></symbol>
+    <symbol id="i-model" viewBox="0 0 24 24"><path d="M4 7h4m4 0h8M4 17h10m4 0h2"/><circle cx="10" cy="7" r="2"/><circle cx="16" cy="17" r="2"/></symbol>
+    <symbol id="i-id" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><circle cx="9" cy="11" r="2"/><path d="M6 16c.6-1.5 1.7-2 3-2s2.4.5 3 2m3-6h3m-3 3h2"/></symbol>
+    <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M5 12h13m-5-6 6 6-6 6"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.5 3.6 5.5 3.6 9s-1.1 6.5-3.6 9c-2.5-2.5-3.6-5.5-3.6-9S9.5 5.5 12 3Z"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5Z"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-exit" viewBox="0 0 24 24"><path d="M10 4H5v16h5m0-8h11m-4-4 4 4-4 4"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 5v14l12-7Z"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14m8-14v14"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="m4 20 4-1 11-11-3-3L5 16Z"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3m-8 0 1 13h8l1-13"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v10h14V9m-9 4h4"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5m10.4-3A8 8 0 0 0 5 6m-.4 9A8 8 0 0 0 19 18"/></symbol>
+    <symbol id="i-sidebar" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 5 6v6c0 4.5 3 7.5 7 9 4-1.5 7-4.5 7-9V6Z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <!-- 三种合成桌宠剪影：颜色全部取自 --ph（每宠色相），换宠即换色 -->
+    <symbol id="pet-cat" viewBox="0 0 64 64">
+      <path d="M14 26 13 9c0-2 2-2.6 3.4-1.4L25 15c4.6-1 9.4-1 14 0l8.6-7.4C49 6.4 51 7 51 9l-1 17c6 12 0 26-18 26S8 38 14 26Z" style="fill:oklch(0.94 0.04 var(--ph));stroke:oklch(0.52 0.07 var(--ph))" stroke-width="2"/>
+      <path d="M22 33q3-3 6 0m8 0q3-3 6 0" style="stroke:oklch(0.35 0.04 var(--ph))" stroke-width="2.2" fill="none" stroke-linecap="round"/>
+      <path d="M30 38q2 2 4 0" style="stroke:oklch(0.4 0.05 var(--ph))" stroke-width="1.8" fill="none" stroke-linecap="round"/>
+      <ellipse cx="19" cy="38" rx="3.5" ry="2" fill="oklch(0.82 0.08 25)" opacity=".6"/><ellipse cx="45" cy="38" rx="3.5" ry="2" fill="oklch(0.82 0.08 25)" opacity=".6"/>
+    </symbol>
+    <symbol id="pet-bun" viewBox="0 0 64 64">
+      <path d="M22 22c-3-8-3-16 1-17s6 8 6 15m6 0c0-7 2-16 6-15s4 9 1 17" style="fill:oklch(0.94 0.04 var(--ph));stroke:oklch(0.52 0.07 var(--ph))" stroke-width="2"/>
+      <ellipse cx="32" cy="38" rx="20" ry="17" style="fill:oklch(0.94 0.04 var(--ph));stroke:oklch(0.52 0.07 var(--ph))" stroke-width="2"/>
+      <circle cx="25" cy="36" r="2" style="fill:oklch(0.32 0.04 var(--ph))"/><circle cx="39" cy="36" r="2" style="fill:oklch(0.32 0.04 var(--ph))"/>
+      <path d="M30 41q2 1.6 4 0" style="stroke:oklch(0.4 0.05 var(--ph))" stroke-width="1.8" fill="none" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="pet-blob" viewBox="0 0 64 64">
+      <path d="M32 9c4 0 5 4 4 6 10 2 17 11 17 22 0 10-8 17-21 17S11 47 11 37c0-11 7-20 17-22-1-2 0-6 4-6Z" style="fill:oklch(0.94 0.04 var(--ph));stroke:oklch(0.52 0.07 var(--ph))" stroke-width="2"/>
+      <path d="M23 35q3 2 6 0m6 0q3 2 6 0" style="stroke:oklch(0.32 0.04 var(--ph))" stroke-width="2.2" fill="none" stroke-linecap="round"/>
+      <circle cx="32" cy="42" r="1.6" style="fill:oklch(0.4 0.05 var(--ph))"/>
+    </symbol>
+  </defs>
+</svg>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <symbol id="i-lib" viewBox="0 0 24 24"><path d="M4 5h4v15H4zM10 5h4v15h-4zM16.5 5.5l3.6-1 3 14.2-3.6 1z"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></symbol>
+  <symbol id="i-kb" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v12c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12c0 1.7 3.1 3 7 3s7-1.3 7-3"/></symbol>
+  <symbol id="i-skill" viewBox="0 0 24 24"><path d="M10 3h4v3a2 2 0 1 0 4 0V3h3v7h-3a2 2 0 1 0 0 4h3v7h-7v-3a2 2 0 1 0-4 0v3H3v-7h3a2 2 0 1 0 0-4H3V3h7Z"/></symbol>
+  <symbol id="i-tool" viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 0 5 5L21 13l-8 8-3-3 6.7-6.7a4 4 0 0 1-5-5L13 5Z"/><path d="m3 21 6-6"/></symbol>
+  <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3v5m6-5v5M6 8h12v3a6 6 0 0 1-12 0Zm6 9v4"/></symbol>
+  <symbol id="i-msg" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4Z"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-min" viewBox="0 0 24 24"><path d="M6 12h12"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 24 24"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9m-4 4 3 3"/></symbol>
+  <symbol id="i-hand" viewBox="0 0 24 24"><path d="M8 13V5.5a1.5 1.5 0 0 1 3 0V12m0-1V4.5a1.5 1.5 0 0 1 3 0V12m0-6.5a1.5 1.5 0 0 1 3 0V13m0-4a1.5 1.5 0 0 1 3 0v5a7 7 0 0 1-12.5 4.3L5 15.5a1.6 1.6 0 0 1 2.5-2Z"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M9 4h6l-1 6 4 3v2H6v-2l4-3ZM12 15v6"/></symbol>
+  <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="m12 3 2.2 6.3L20.5 12l-6.3 2.2L12 20.5l-2.2-6.3L3.5 12l6.3-2.7Z"/></symbol>
+  <symbol id="i-window" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10h.01"/></symbol>
+  <symbol id="i-graph" viewBox="0 0 24 24"><rect x="3" y="4" width="6" height="5" rx="1.5"/><rect x="15" y="4" width="6" height="5" rx="1.5"/><rect x="9" y="15" width="6" height="5" rx="1.5"/><path d="M9 6.5h6M6 9v3.5h6V15m6-6v3.5h-6"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 7-5 5 5 5m8-10 5 5-5 5M14 4l-4 16"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 20V9m-5 5 5-5 5 5M5 4h14"/></symbol>
+  <symbol id="i-img" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/></symbol>
+</defs></svg>
+
+<div class="desk" id="desk" aria-hidden="false"></div>
+<div id="pets"></div>
+
+<div class="frame themed" id="frame" role="dialog" aria-label="Moe Buddy 控制中心">
+  <nav class="rail" aria-label="伙伴与全局">
+    <span class="mark" aria-hidden="true"><svg class="i" style="width:22px;height:22px"><use href="#i-shield"/></svg></span>
+    <div id="petRail" style="display:grid;gap:10px"></div>
+    <button class="rail-btn add tip" data-tip="新建伙伴" aria-label="新建伙伴" onclick="newPet()"><svg class="i"><use href="#i-plus"/></svg></button>
+    <div class="rail-grow"></div>
+    <button class="rail-btn tip" data-scope="library" data-tip="资源库 · 知识库 / Skill / 工具" aria-label="资源库" onclick="openScope('library')"><svg class="i"><use href="#i-lib"/></svg></button>
+    <button class="rail-btn tip" data-scope="studio" data-tip="动画工作台" aria-label="动画工作台" onclick="openScope('studio')"><svg class="i"><use href="#i-graph"/></svg></button>
+    <button class="rail-btn tip" data-scope="settings" data-tip="设置" aria-label="设置" onclick="openScope('settings')"><svg class="i"><use href="#i-gear"/></svg></button>
+    <button class="rail-btn tip" data-scope="diag" data-tip="运行诊断" aria-label="运行诊断" onclick="openScope('diag')"><svg class="i"><use href="#i-pulse"/></svg></button>
+    <div class="rail-sep"></div>
+    <button class="rail-btn tip" id="themeBtn" data-tip="切换深浅色" aria-label="切换深浅色" onclick="toggleTheme()"><svg class="i"><use href="#i-moon"/></svg></button>
+  </nav>
+  <aside class="side" id="side" aria-label="导航"></aside>
+  <main class="main">
+    <header class="top">
+      <button class="icon-btn" aria-label="收起侧栏" title="收起侧栏  Ctrl B" onclick="toggleSide()"><svg class="i"><use href="#i-sidebar"/></svg></button>
+      <h1 id="pageTitle"></h1><span class="crumb" id="pageCrumb"></span>
+      <span class="sp"></span>
+      <button class="chip local" id="trustChip" onclick="goPet('ability')" title="当前伙伴的外传状态"></button>
+      <button class="search-btn" onclick="openPalette()"><svg class="i" style="width:14px;height:14px"><use href="#i-search"/></svg>搜索或执行…<span class="kbd">Ctrl K</span></button>
+    </header>
+    <div class="winbar"><button aria-label="隐藏到托盘" title="隐藏到托盘" onclick="closeMain()"><svg class="i"><use href="#i-min"/></svg></button><button aria-label="关闭主窗口" title="关闭主窗口（桌宠继续运行）" onclick="closeMain()"><svg class="i"><use href="#i-close"/></svg></button></div>
+    <div id="view" style="flex:1;min-height:0;display:flex"></div>
+  </main>
+  <div class="scrim" id="paletteScrim" onclick="if(event.target===this)closeAll()">
+    <div class="palette" role="dialog" aria-label="命令面板">
+      <input id="paletteInput" placeholder="跳转页面、切换伙伴、执行操作…" oninput="renderPalette()" onkeydown="paletteKey(event)" />
+      <ul id="paletteList" role="listbox"></ul>
+    </div>
+  </div>
+  <div class="scrim center" id="dialogScrim">
+    <div class="dialog" role="alertdialog" aria-labelledby="dlgT" aria-describedby="dlgB">
+      <h2 id="dlgT"></h2><p id="dlgB"></p>
+      <div class="row"><button class="btn ghost" onclick="closeAll()">取消</button><button class="btn danger" id="dlgOk" onclick="closeAll();toast('已模拟确认（预览不执行业务）')"></button></div>
+    </div>
+  </div>
+</div>
+
+<div class="bubble themed" id="bubble" role="dialog" aria-label="快捷聊天"></div>
+<div class="osd themed" id="osd" role="menu" aria-label="桌宠菜单"></div>
+<div class="choice themed" id="choice" aria-label="桌宠的提问"></div>
+<div class="toast" id="toast" role="status" style="position:fixed;bottom:60px;z-index:90"></div>
+
+<footer class="taskbar" aria-label="模拟任务栏">
+  <span class="tb-app" aria-hidden="true"><svg class="i" style="width:20px;height:20px"><use href="#i-window"/></svg></span>
+  <button class="tb-app on" id="tbMain" title="Moe Buddy 控制中心" onclick="toggleMain()"><svg class="i" style="width:20px;height:20px"><use href="#i-shield"/></svg></button>
+  <div class="tray"><span id="trayPets" class="pets-inline" title="托盘：运行中的伙伴"></span><span style="margin-left:10px">10:42</span></div>
+</footer>
+
+<button class="dock-min" id="dockMin" onclick="dock(true)">评审面板</button>
+<aside class="dock" id="dock" aria-label="预览评审面板（非产品界面）">
+  <button class="x" aria-label="收起" onclick="dock(false)">×</button>
+  <h4>预览 v2 · 合成数据</h4>
+  <section><h4>在桌面上</h4><ol>
+    <li>双击桌宠：快捷聊天气泡，与主窗口是同一段对话</li>
+    <li>右键桌宠：OSD 菜单，「互动 › 喂食」有多级；「问我点什么」弹选项气泡（数字键 1–3 直接选）</li>
+    <li>拖动桌宠；任务栏图标开关控制中心</li></ol></section>
+  <section><h4>在控制中心</h4><ol>
+    <li>齿轮 › API 预设：集中管理连接；伙伴「能力」里只选绑定</li>
+    <li>书架 › 知识库 / Skill / 工具：共享资源，伙伴按需挂载</li>
+    <li>伙伴「外观与主题」：形象 / 主题 / 主题代码三栏；代码可导入导出，也可让伙伴提议修改</li>
+    <li>伙伴「动作」与左轨「动画工作台」：拖空白平移、滚轮缩放、拖节点、Tab 切节点</li>
+    <li>Ctrl K 命令面板 · Ctrl B 收侧栏</li></ol></section>
+</aside>
+<script>
+// 全部为合成数据；预览只评估信息架构与交互，不代表业务能力或已有实现。
+const $ = (s, r = document) => r.querySelector(s);
+const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const PRESETS = [
+  { id: 'local', name: '本地回环', kind: 'OpenAI 兼容', ep: 'http://127.0.0.1:8080/v1/chat/completions', model: 'local-test-model', key: false, out: false },
+  { id: 'cloud', name: '云端主力', kind: 'OpenAI 兼容', ep: 'https://api.example.com/v1/chat/completions', model: 'example-large', key: true, out: true },
+  { id: 'embed', name: '向量检索', kind: 'Embedding', ep: 'http://127.0.0.1:8081/v1/embeddings', model: 'local-embed', key: false, out: false },
+];
+const KBS = [
+  { id: 'kb1', name: '生活常识', docs: 42, size: '1.2 MB', idx: '已索引', shared: true },
+  { id: 'kb2', name: '我的项目笔记', docs: 17, size: '380 KB', idx: '索引中 64%', shared: false },
+];
+const SKILLS = [
+  { id: 'sk1', name: '天气与出行建议', ver: '1.2.0', src: '本地目录', desc: '根据日程给出出行与穿衣建议' },
+  { id: 'sk2', name: '番茄专注陪伴', ver: '0.9.1', src: '本地目录', desc: '专注计时、休息提醒与复盘' },
+  { id: 'sk3', name: '代码审查助手', ver: '0.3.0', src: '本地目录', desc: '读取 Hooks 推送的变更摘要' },
+];
+const TOOLS = [
+  { id: 't1', name: '读取剪贴板', risk: 'mid', desc: '只读，单次' },
+  { id: 't2', name: '打开网址', risk: 'mid', desc: '在默认浏览器打开' },
+  { id: 't3', name: '读取本地文件', risk: 'hi', desc: '限定目录内只读' },
+  { id: 't4', name: '执行命令', risk: 'hi', desc: '终端命令，产生副作用' },
+];
+const PETS = [
+  { id: 'p1', name: '团子', shape: 'cat', h: 150, cm: 1, preset: 'local', kb: ['kb1'], sk: ['sk1', 'sk2'], tools: { t1: 'ask', t2: 'ask', t3: 'deny', t4: 'deny' }, x: 0.84, y: 0.56, on: true, paused: false, mood: 72, energy: 58, img: null },
+  { id: 'p2', name: '小栗', shape: 'bun', h: 40, cm: 1, preset: 'cloud', kb: ['kb1', 'kb2'], sk: ['sk2'], tools: { t1: 'ask', t2: 'allow', t3: 'deny', t4: 'deny' }, x: 0.93, y: 0.68, on: true, paused: true, mood: 88, energy: 30, img: null },
+  { id: 'p3', name: '雾雾', shape: 'blob', h: 265, cm: 1, preset: 'local', kb: [], sk: [], tools: { t1: 'deny', t2: 'deny', t3: 'deny', t4: 'deny' }, x: 0.95, y: 0.4, on: false, paused: false, mood: 50, energy: 90, img: null },
+];
+const CHATS = {
+  p1: [{ r: 'pet', t: '回来啦。今天外面风好大，有没有被吹乱头发？' }, { r: 'me', t: '吹乱了……周末想出去走走' }, { r: 'pet', t: '你说过喜欢下雨天在窗边看书。要不要找一家有大窗户的书店？' }],
+  p2: [{ r: 'pet', t: '晚饭吃了吗？' }], p3: [],
+};
+const MEMS = { p1: ['你喜欢下雨天在窗边看书。', '每周四晚上有羽毛球。', '对芒果过敏。'], p2: ['晚饭常常忘记吃。'], p3: [] };
+const PET_PAGES = { chat: ['对话', 'i-chat'], memory: ['记忆', 'i-mem'], look: ['外观与主题', 'i-look'], motion: ['动作', 'i-play'], ability: ['能力', 'i-skill'], profile: ['档案', 'i-id'] };
+const LIB_PAGES = { kb: ['知识库', 'i-kb'], skill: ['Skill', 'i-skill'], tool: ['工具', 'i-tool'] };
+const SET_PAGES = { presets: ['API 预设', 'i-key'], general: ['通用', 'i-gear'], privacy: ['隐私与授权', 'i-lock'], hotkeys: ['快捷键', 'i-search'] };
+let cur = PETS[0], scope = 'pet', sub = 'chat', libSel = { kb: 'kb1', skill: 'sk1', tool: 't1' }, presetSel = 'local';
+const preset = (id) => PRESETS.find((p) => p.id === id);
+const petOut = (p) => preset(p.preset)?.out && p.consent;
+
+// 主题：每宠一个 (色相, 饱和度倍率)，作用在 .themed 容器上；桌面上每只宠物的气泡与菜单各用自己的主题。
+function themeVars(p) { return `--h:${p.h};--ph:${p.h};--cm:${p.cm}`; }
+function applyTheme(el, p) { el.style.setProperty('--h', p.h); el.style.setProperty('--ph', p.h); el.style.setProperty('--cm', p.cm); }
+function petArt(p, cls = '') { return p.img ? `<img class="${cls}" src="${p.img}" alt="" />` : `<svg class="${cls}" style="--ph:${p.h}"><use href="#pet-${p.shape}"/></svg>`; }
+// ---------- 控制中心外壳 ----------
+function renderAll() { applyTheme($('#frame'), cur); renderRail(); renderSide(); renderTop(); renderView(); renderPets(); renderTray(); }
+function renderRail() {
+  $('#petRail').innerHTML = PETS.map((p) => `
+    <button class="pet-btn tip" style="--ph:${p.h}" data-tip="${esc(p.name)} · ${p.on ? (p.paused ? '已暂停' : '在桌面上') : '已隐藏'}"
+      aria-label="切换到 ${esc(p.name)}" aria-current="${scope === 'pet' && p.id === cur.id}" onclick="pickPet('${p.id}')">
+      ${p.img ? `<img src="${p.img}" alt="" style="width:32px;height:32px;object-fit:contain">` : `<svg><use href="#pet-${p.shape}"/></svg>`}
+      <span class="pet-state ${p.on ? 'on' : 'away'}"></span></button>`).join('');
+  document.querySelectorAll('[data-scope]').forEach((b) => b.setAttribute('aria-current', b.dataset.scope === scope));
+}
+function navList(pages, active, fn) {
+  return `<div class="nav" role="navigation">${Object.entries(pages).map(([k, [t, ic]]) =>
+    `<button aria-current="${k === active ? 'page' : 'false'}" onclick="${fn}('${k}')"><svg class="i"><use href="#${ic}"/></svg>${t}</button>`).join('')}</div>`;
+}
+function renderSide() {
+  let h = '';
+  if (scope === 'pet') {
+    h = `<div class="who"><span class="pet-btn" style="width:40px;height:40px;cursor:default;--ph:${cur.h}" aria-hidden="true">${petArt(cur)}</span>
+      <div style="min-width:0"><div class="name">${esc(cur.name)}</div><div class="sub"><span class="dot" style="${cur.on ? '' : 'background:var(--ink-3)'}"></span>${cur.on ? (cur.paused ? '在桌面上 · 已暂停' : '在桌面上') : '已隐藏'}</div></div></div>
+      ${navList(PET_PAGES, sub, 'goPet')}
+      ${sub === 'chat' ? `<div class="side-label"><span>对话</span><button aria-label="新建对话" onclick="toast('已请求新建对话（预览）')"><svg class="i" style="width:14px;height:14px"><use href="#i-plus"/></svg></button></div>
+      <div class="sessions"><button class="sess" aria-current="true"><span class="t">当前对话</span><span></span><span class="m">桌面气泡与此处同步</span></button>
+      <button class="sess"><span class="t">论文终于交了</span><span></span><span class="m">昨天</span></button>
+      <button class="sess archived"><span class="t">睡不着的晚上</span><span class="badge"><svg class="i" style="width:13px;height:13px;color:var(--ink-3)"><use href="#i-archive"/></svg></span><span class="m">10/19 · 已归档</span></button></div>` : '<div style="flex:1"></div>'}
+      <div class="side-foot"><svg class="i" style="width:14px;height:14px"><use href="#i-lock"/></svg><span>私密记忆只属于这位伙伴</span></div>`;
+  } else if (scope === 'library') {
+    h = `<div class="who"><div><div class="name">资源库</div><div class="sub">所有伙伴共用的资源池</div></div></div>${navList(LIB_PAGES, sub, 'goLib')}
+      <div style="flex:1"></div><div class="side-foot" style="align-items:flex-start"><svg class="i" style="width:14px;height:14px;margin-top:2px"><use href="#i-info"/></svg><span>资源在这里维护；每位伙伴在「能力」里决定挂载哪些。</span></div>`;
+  } else if (scope === 'settings') {
+    h = `<div class="who"><div><div class="name">设置</div><div class="sub">应用级，对所有伙伴生效</div></div></div>${navList(SET_PAGES, sub, 'goSet')}<div style="flex:1"></div>`;
+  } else if (scope === 'studio') {
+    h = `<div class="who"><div><div class="name">动画工作台</div><div class="sub">编辑草稿，不改在途播放</div></div></div>
+      <div class="side-label"><span>动作图</span><button aria-label="新建动作图" onclick="toast('新建动作图（预览）')"><svg class="i" style="width:14px;height:14px"><use href="#i-plus"/></svg></button></div>
+      <div class="sessions">${PETS.map((p) => `<button class="sess" aria-current="${p.id === cur.id}" onclick="cur=PETS.find(x=>x.id==='${p.id}');renderAll()">
+        <span class="t">${esc(p.name)} · 日常</span><span></span><span class="m">${p.id === cur.id ? '草稿 · 有 1 项诊断' : '已发布 v3'}</span></button>`).join('')}</div>
+      <div class="side-foot" style="align-items:flex-start"><svg class="i" style="width:14px;height:14px;margin-top:2px"><use href="#i-info"/></svg><span>发布前由同一校验器检查；运行中的伙伴在安全边界切换到新版本。</span></div>`;
+  } else {
+    h = `<div class="who"><div><div class="name">运行诊断</div><div class="sub">应用级 · 只读</div></div></div><div style="flex:1"></div>`;
+  }
+  $('#side').innerHTML = h;
+}
+function renderTop() {
+  const titles = { pet: PET_PAGES, library: LIB_PAGES, settings: SET_PAGES };
+  $('#pageTitle').textContent = scope === 'diag' ? '运行诊断' : scope === 'studio' ? '动画工作台' : titles[scope][sub][0];
+  $('#pageCrumb').textContent = scope === 'pet' ? `· ${cur.name}` : scope === 'library' ? '· 资源库' : scope === 'settings' ? '· 设置' : scope === 'studio' ? `· ${cur.name} 的动作图` : '';
+  const out = petOut(cur), chip = $('#trustChip');
+  chip.hidden = scope !== 'pet';
+  chip.className = 'chip ' + (out ? 'out' : 'local');
+  chip.innerHTML = `<svg class="i" style="width:13px;height:13px"><use href="#i-${out ? 'globe' : 'lock'}"/></svg><span>${out ? '允许外传' : '仅本地'}</span>`;
+}
+function pickPet(id) { cur = PETS.find((p) => p.id === id); if (scope !== 'pet') { scope = 'pet'; sub = 'chat'; } renderAll(); }
+function goPet(k) { scope = 'pet'; sub = k; renderAll(); }
+function goLib(k) { scope = 'library'; sub = k; renderAll(); }
+function goSet(k) { scope = 'settings'; sub = k; renderAll(); }
+function openScope(s) { scope = s; sub = { library: 'kb', settings: 'presets', diag: '', studio: '' }[s]; renderAll(); }
+function renderView() {
+  const v = VIEWS[scope === 'diag' || scope === 'studio' ? scope : scope + ':' + sub]();
+  $('#view').innerHTML = `<section class="page on" style="width:100%">${v}</section>`;
+  if (scope === 'pet' && sub === 'chat') { const s = $('#stream'); if (s) s.scrollTop = 1e6; }
+  if (scope === 'studio') bindStudio();
+}
+const VIEWS = {};
+// ---------- 伙伴页 ----------
+function chatHtml(p, compact) {
+  const list = CHATS[p.id];
+  if (!list.length) return compact ? `<div class="muted" style="padding:8px 0">还没说过话，打个招呼吧。</div>` : '';
+  return list.map((m) => compact
+    ? `<div class="${m.r === 'me' ? 'me' : 'pet'}">${esc(m.t)}</div>`
+    : m.r === 'me' ? `<div class="msg me"><div class="body"><p>${esc(m.t)}</p></div></div>`
+    : `<div class="msg"><span class="av" style="--ph:${p.h}">${petArt(p)}</span><div><div class="who-l"><b>${esc(p.name)}</b>10:42</div><p>${esc(m.t)}</p></div></div>`).join('');
+}
+VIEWS['pet:chat'] = () => `<div class="page chat on" style="display:flex;flex-direction:column;width:100%">
+  <div class="stream" id="stream"><div class="col">
+    <div class="banner" style="background:var(--accent-soft);color:var(--ink-2);margin:0 0 18px"><svg class="i"><use href="#i-msg"/></svg>
+      <span>日常聊天在桌面上双击${esc(cur.name)}即可，这里是完整历史与长文输入。两边是同一段对话。</span></div>
+    ${CHATS[cur.id].length ? '<div class="day">今天</div>' + chatHtml(cur) : `<div class="empty"><svg class="big" style="--ph:${cur.h}"><use href="#pet-${cur.shape}"/></svg><h2>和${esc(cur.name)}聊聊吧</h2><p class="muted">回复只来自桌面宿主，界面不会模拟。</p></div>`}
+  </div></div>
+  <div class="composer-wrap"><div class="col"><form class="composer" onsubmit="event.preventDefault();sendFrom(this.querySelector('textarea'), false)">
+    <textarea rows="1" placeholder="和${esc(cur.name)}说点什么…" onkeydown="enterSend(event,this,false)"></textarea>
+    <div class="composer-bar">${trustLine(cur)}<span class="sp"></span><span class="hint">Enter 发送 · Shift Enter 换行</span>
+      <button class="send" type="submit">发送<svg class="i" style="width:14px;height:14px"><use href="#i-send"/></svg></button></div></form></div></div></div>`;
+function trustLine(p) {
+  const out = petOut(p), pr = preset(p.preset);
+  return `<button type="button" class="trust" style="${out ? 'color:var(--warn)' : ''}" onclick="pickPet('${p.id}');goPet('ability')"><svg class="i" style="width:13px;height:13px"><use href="#i-${out ? 'globe' : 'lock'}"/></svg><span>${out ? '发往「' + esc(pr.name) + '」' : '仅本地，不会外传'}</span></button>`;
+}
+VIEWS['pet:memory'] = () => `<div class="scroll"><div class="wrap">
+  <div class="lead"><div><h2>记住的小事</h2><p>只属于${esc(cur.name)}的私密记忆。共享资料请放进资源库的知识库。</p></div></div>
+  <div class="quick-add"><svg class="i" style="color:var(--ink-3)"><use href="#i-plus"/></svg><input placeholder="记下一件小事，按 Enter 保存" onkeydown="if(event.key==='Enter'&&this.value.trim()){MEMS[cur.id].unshift(this.value);renderView();toast('已交给宿主保存（预览）')}" /><span class="kbd">Enter</span></div>
+  <div class="card"><ul class="mem-list">${MEMS[cur.id].length ? MEMS[cur.id].map((m, i) => `<li class="mem"><p>${esc(m)}</p>
+    <div class="ops"><button class="icon-btn" aria-label="编辑"><svg class="i"><use href="#i-edit"/></svg></button><button class="icon-btn" aria-label="删除" style="color:var(--danger)" onclick="confirmBox('删除这条记忆？','删除由受信服务裁决；确认后不可在此恢复。','删除')"><svg class="i"><use href="#i-trash"/></svg></button></div>
+    <div class="meta"><span>版本 ${i + 1}</span><span>私密</span></div></li>`).join('') : '<li class="mem" style="display:block;text-align:center;padding:28px;color:var(--ink-3)">还没有记忆</li>'}</ul></div></div></div>`;
+// 外观与主题：形象 / 主题 / 主题代码 三个 Tab；主题代码是同一份数据的文本形态，可导入导出，也可由伙伴提议修改
+let lookTab = 'art';
+const tabBar = (tabs, curTab, fn) => `<div class="tabs" role="tablist">${Object.entries(tabs).map(([k, t]) => `<button role="tab" aria-selected="${k === curTab}" onclick="${fn}('${k}')">${t}</button>`).join('')}</div>`;
+function setLookTab(k) { lookTab = k; renderView(); }
+function themeDoc(p) {
+  return JSON.stringify({
+    $schema: 'moe-buddy/theme@1', name: `${p.name} 的主题`,
+    color: { mode: p.auto === false ? 'manual' : 'auto', hue: p.h, chroma: +p.cm.toFixed(2) },
+    shape: { radius: 14, density: 'comfortable' },
+    bubble: { tail: 'soft', maxRecent: 3 },
+    osd: { header: ['name', 'preset', 'mood', 'energy'] },
+  }, null, 2);
+}
+VIEWS['pet:look'] = () => `<div class="scroll"><div class="wrap">
+  <div class="lead"><div><h2>外观与主题</h2><p>形象和配色只改变样子，不改变身份、记忆或人设。</p></div></div>
+  ${tabBar({ art: '形象', theme: '主题', code: '主题代码' }, lookTab, 'setLookTab')}
+  ${lookTab === 'art' ? `
+  <div class="profile-hero">
+    <div class="stage">${petArt(cur)}</div>
+    <div>
+      <div style="font-weight:650;font-size:15px">${cur.img ? '自定义图片' : '内置形象'}</div>
+      <div class="muted" style="margin:2px 0 12px">${cur.img ? '主题色已从图片自动提取' : '本次运行生效'}</div>
+      <div class="actions-row"><label class="btn"><svg class="i"><use href="#i-img"/></svg>上传形象图片<input type="file" accept="image/*" hidden onchange="uploadArt(this)"></label>
+        <button class="btn ghost" onclick="cur.img=null;renderAll()">恢复内置</button></div>
+    </div>
+  </div>
+  <div class="card"><div class="card-h"><h3>素材包</h3><span class="sp"></span><span class="chip"><svg class="i" style="width:13px;height:13px"><use href="#i-lock"/></svg>本地只读</span></div>
+    <div class="card-b"><div class="drop"><b>把素材包目录或 manifest.json 拖到这里</b><div class="muted" style="margin-top:4px">PNG 序列帧与 GIF · 帧数与解码内存有硬上限 · 动作在「动作」页绑定</div></div>
+    <div class="actions-row" style="margin-top:12px"><button class="btn ghost">卸载素材</button><button class="btn ghost">恢复内置形象</button><span style="flex:1"></span><button class="btn ghost" onclick="goPet('motion')">去绑定动作 ›</button></div></div></div>`
+  : lookTab === 'theme' ? `
+  <div class="card"><div class="card-h"><h3>配色</h3><span class="sp"></span><span class="muted">界面、桌面气泡与右键菜单都跟随</span></div><div class="card-b">
+    <label class="radio-card"><input type="radio" name="tm" ${cur.auto !== false ? 'checked' : ''} onchange="cur.auto=true;autoTheme()"><span><b>跟随形象自动取色</b><br><span class="muted">从当前素材的主色提取色相，并压低饱和度保证文字对比</span></span></label>
+    <label class="radio-card"><input type="radio" name="tm" ${cur.auto === false ? 'checked' : ''} onchange="cur.auto=false;renderAll()"><span><b>手动选择</b><br><span class="muted">任意色相 + 浓淡</span></span></label>
+    <div style="display:grid;grid-template-columns:60px 1fr 40px;gap:10px;align-items:center;margin-top:14px;font-size:12px">
+      <span class="muted">色相</span><input type="range" min="0" max="359" value="${cur.h}" oninput="cur.auto=false;cur.h=+this.value;liveTheme()" style="accent-color:var(--accent)"><span id="hv">${cur.h}</span>
+      <span class="muted">浓淡</span><input type="range" min="0" max="160" value="${Math.round(cur.cm * 100)}" oninput="cur.auto=false;cur.cm=this.value/100;liveTheme()" style="accent-color:var(--accent)"><span id="cv">${Math.round(cur.cm * 100)}%</span>
+    </div>
+    <div class="theme-demo" style="margin-top:14px">${['按钮', '气泡', '菜单'].map((t) => `<div class="card"><span class="muted">${t}</span><div class="bar"></div><div class="bar s"></div></div>`).join('')}</div>
+  </div></div>
+  <div class="card"><div class="card-h"><h3>分享</h3><span class="sp"></span>
+    <button class="btn ghost" onclick="exportTheme()"><svg class="i"><use href="#i-download"/></svg>导出 .moetheme</button>
+    <label class="btn ghost"><svg class="i"><use href="#i-upload"/></svg>导入<input type="file" accept=".moetheme,.json" hidden onchange="importTheme(this)"></label></div>
+    <div class="card-b muted">主题文件只含外观参数，不含名字以外的身份、记忆、人设或任何凭据。</div></div>`
+  : codeTab()}
+</div></div>`;
+// 主题代码：白名单 schema 校验后才应用；伙伴只能“提议”一份新版本，由你看 diff 后决定
+const THEME_KEYS = { color: ['mode', 'hue', 'chroma'], shape: ['radius', 'density'], bubble: ['tail', 'maxRecent'], osd: ['header'] };
+let themeProposal = null;
+function validateTheme(txt) {
+  let o; try { o = JSON.parse(txt); } catch (e) { return { err: 'JSON 语法错误：' + e.message }; }
+  if (o.$schema !== 'moe-buddy/theme@1') return { err: '缺少或不支持的 $schema' };
+  for (const k of Object.keys(o)) if (!['$schema', 'name', ...Object.keys(THEME_KEYS)].includes(k)) return { err: `不允许的字段「${k}」：主题只能描述外观` };
+  for (const [g, ks] of Object.entries(THEME_KEYS)) for (const k of Object.keys(o[g] || {})) if (!ks.includes(k)) return { err: `不允许的字段「${g}.${k}」` };
+  const h = o.color?.hue, c = o.color?.chroma;
+  if (!(h >= 0 && h < 360)) return { err: 'color.hue 需在 0–359' };
+  if (!(c >= 0 && c <= 1.6)) return { err: 'color.chroma 需在 0–1.6' };
+  return { ok: o };
+}
+function codeTab() {
+  const doc = themeDoc(cur);
+  const prop = themeProposal && themeProposal.pet === cur.id ? themeProposal : null;
+  return `
+  ${prop ? `<div class="proposal"><div style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><b>${esc(cur.name)} 提议修改主题</b><span class="muted">「${esc(prop.why)}」</span></div>
+    <div class="diff">${prop.diff.map(([t, l]) => `<div class="${t}">${t === 'a' ? '+ ' : '- '}${esc(l)}</div>`).join('')}</div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px"><button class="btn ghost" onclick="themeProposal=null;renderView()">拒绝</button><button class="btn primary" onclick="acceptProposal()">接受并应用</button></div></div>` : ''}
+  <div class="card"><div class="card-h"><h3><svg class="i" style="vertical-align:-3px;margin-right:6px"><use href="#i-code"/></svg>theme.moetheme</h3><span class="sp"></span>
+    <button class="btn ghost" onclick="askPetEdit()"><svg class="i"><use href="#i-sparkle"/></svg>让${esc(cur.name)}改改</button>
+    <button class="btn ghost" onclick="exportTheme()"><svg class="i"><use href="#i-download"/></svg>导出</button>
+    <label class="btn ghost"><svg class="i"><use href="#i-upload"/></svg>导入<input type="file" accept=".moetheme,.json" hidden onchange="importTheme(this)"></label></div>
+    <div class="card-b"><textarea id="themeCode" class="input code" spellcheck="false" oninput="checkCode()">${esc(doc)}</textarea>
+      <div class="code-status ok" id="codeStatus"><svg class="i" style="width:13px;height:13px"><use href="#i-check"/></svg>符合 moe-buddy/theme@1</div>
+      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px"><button class="btn ghost" onclick="renderView()">还原</button><button class="btn primary" id="applyCode" onclick="applyCode()">应用</button></div></div></div>
+  <p class="muted">只接受白名单字段；不能执行脚本、引用外部资源，也不能触碰身份、记忆、人设或权限。伙伴提议的修改同样要经你确认。</p>`;
+}
+function checkCode() {
+  const v = validateTheme($('#themeCode').value), st = $('#codeStatus');
+  st.className = 'code-status ' + (v.ok ? 'ok' : 'err');
+  st.innerHTML = `<svg class="i" style="width:13px;height:13px"><use href="#i-${v.ok ? 'check' : 'close'}"/></svg>${esc(v.ok ? '符合 moe-buddy/theme@1' : v.err)}`;
+  $('#applyCode').disabled = !v.ok;
+  return v;
+}
+function applyThemeObj(o) { cur.auto = o.color.mode !== 'manual'; cur.h = o.color.hue; cur.cm = o.color.chroma; renderAll(); }
+function applyCode() { const v = checkCode(); if (v.ok) { applyThemeObj(v.ok); toast('主题已应用'); } }
+function exportTheme() {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([themeDoc(cur)], { type: 'application/json' }));
+  a.download = `${cur.name}.moetheme`; a.click(); URL.revokeObjectURL(a.href); toast('已导出主题文件');
+}
+function importTheme(input) {
+  const f = input.files[0]; if (!f) return;
+  f.text().then((t) => { const v = validateTheme(t); if (v.ok) { applyThemeObj(v.ok); toast(`已导入「${v.ok.name || f.name}」`); } else toast('导入被拒绝：' + v.err); });
+}
+function askPetEdit() {
+  const nh = (cur.h + 30) % 360;
+  themeProposal = { pet: cur.id, why: '最近是秋天，想换成暖一点的颜色', hue: nh, chroma: 0.8,
+    diff: [['d', `"hue": ${cur.h},`], ['a', `"hue": ${nh},`], ['d', `"chroma": ${+cur.cm.toFixed(2)}`], ['a', '"chroma": 0.8']] };
+  renderView();
+}
+function acceptProposal() { cur.auto = false; cur.h = themeProposal.hue; cur.cm = themeProposal.chroma; themeProposal = null; renderAll(); toast('已应用伙伴提议的主题'); }
+
+// 动作：动作库 + 状态绑定；图式编排进工作台
+let motionSel = 'idle';
+const CLIPS = [
+  { id: 'idle', name: '待机', ph: ['loop'], fr: 12, kind: 'PNG 序列' }, { id: 'happy', name: '开心', ph: ['start', 'loop', 'end'], fr: 24, kind: 'PNG 序列' },
+  { id: 'sleep', name: '睡觉', ph: ['start', 'loop', 'end'], fr: 30, kind: 'GIF' }, { id: 'eat', name: '吃东西', ph: ['start', 'loop'], fr: 18, kind: 'PNG 序列' },
+  { id: 'talk', name: '说话', ph: ['loop'], fr: 8, kind: 'PNG 序列' }, { id: 'drag', name: '被拎起', ph: ['start', 'loop', 'end'], fr: 10, kind: 'GIF' },
+];
+VIEWS['pet:motion'] = () => {
+  const c = CLIPS.find((x) => x.id === motionSel);
+  return `<div class="scroll"><div class="wrap" style="max-width:920px">
+  <div class="lead"><div><h2>动作</h2><p>${esc(cur.name)}的动作片段，以及它们和状态的绑定。复杂的组合与转换在动画工作台里编排。</p></div><span class="sp"></span>
+    <button class="btn primary" onclick="openScope('studio')"><svg class="i"><use href="#i-graph"/></svg>打开动画工作台</button></div>
+  <div class="card"><div class="card-h"><h3>片段</h3><span class="muted">${CLIPS.length} 个 · 来自当前素材包</span><span class="sp"></span>
+    <div class="player"><button class="icon-btn" aria-label="播放" aria-pressed="true"><svg class="i"><use href="#i-play"/></svg></button><button class="icon-btn" aria-label="暂停"><svg class="i"><use href="#i-pause"/></svg></button><button class="icon-btn" aria-label="停止"><svg class="i"><use href="#i-stop"/></svg></button></div></div>
+    <div class="card-b"><div class="clip-grid">${CLIPS.map((x) => `<button class="card clip" aria-pressed="${x.id === motionSel}" onclick="motionSel='${x.id}';renderView()">
+      <span class="thumb" style="--ph:${cur.h}">${petArt(cur)}</span><b>${x.name}</b><span class="phases">${x.ph.map((p) => `<span>${p}</span>`).join('')}</span><span class="muted">${x.kind} · ${x.fr} 帧</span></button>`).join('')}</div></div></div>
+  <div class="card"><div class="card-h"><h3>状态绑定</h3><span class="muted">一个状态可以组合多个片段与阶段，不是一一对应</span><span class="sp"></span><button class="btn ghost" onclick="openScope('studio')">在工作台查看 ›</button></div>
+    <ul class="rows">${[['空闲', '待机 loop', ''], ['被双击', '开心 start → 说话 loop', '对话结束 → 开心 end'], ['被拖动', '被拎起 start/loop', '松手 → end'], ['夜间空闲 10 分钟', '睡觉 start → loop', '被点击 → end'], ['喂食', '吃东西 start → loop', '']].map(([s, a, t]) =>
+      `<li><div class="grow" style="flex:0 0 140px"><b style="font-weight:600">${s}</b></div><div class="grow">${a}<small>${t || '—'}</small></div><button class="icon-btn" aria-label="编辑绑定"><svg class="i"><use href="#i-edit"/></svg></button></li>`).join('')}</ul></div>
+  <div class="card"><div class="card-h"><h3>选中片段 · ${c.name}</h3></div><div class="card-b"><dl class="kv"><dt>类型</dt><dd>${c.kind}</dd><dt>阶段</dt><dd>${c.ph.join(' / ')}</dd><dt>帧数</dt><dd>${c.fr}</dd><dt>播放模式</dt><dd>${c.ph.includes('loop') ? '循环（可被抢占）' : '单次'}</dd></dl></div></div>
+</div></div>`;
+};
+// 动画工作台：无限画布（拖动平移、滚轮缩放、拖动节点），右侧节点库 + 检视器；只编辑草稿
+const NODE_KIND = { state: ['状态', 'oklch(0.6 0.1 var(--h))'], clip: ['播放片段', 'oklch(0.65 0.12 250)'], cond: ['条件转换', 'oklch(0.7 0.12 75)'], exit: ['退出', 'oklch(0.6 0.02 250)'] };
+let G = {
+  nodes: [
+    { id: 'n1', k: 'state', t: '空闲', x: 60, y: 80, b: ['入口状态'] },
+    { id: 'n2', k: 'clip', t: '待机', x: 300, y: 40, b: ['loop · 可抢占'], run: true },
+    { id: 'n3', k: 'cond', t: '被双击', x: 300, y: 190, b: ['事件 dblclick', '优先级 高'] },
+    { id: 'n4', k: 'clip', t: '开心', x: 540, y: 150, b: ['start → loop'] },
+    { id: 'n5', k: 'clip', t: '说话', x: 780, y: 150, b: ['loop · 跟随回复'] },
+    { id: 'n6', k: 'cond', t: '夜间空闲 10 分', x: 300, y: 330, b: ['时间 + 空闲时长'] },
+    { id: 'n7', k: 'clip', t: '睡觉', x: 540, y: 330, b: ['start → loop'], err: '片段缺少 end 阶段' },
+    { id: 'n8', k: 'exit', t: '回到空闲', x: 1010, y: 230, b: ['淡出 120ms'] },
+  ],
+  edges: [['n1', 'n2', 'hot'], ['n1', 'n3'], ['n3', 'n4'], ['n4', 'n5'], ['n5', 'n8'], ['n1', 'n6'], ['n6', 'n7'], ['n7', 'n8', 'bad']],
+};
+let view = { x: 20, y: 30, z: 0.9 }, nodeSel = 'n3', undo = [];
+VIEWS['studio'] = () => {
+  const n = G.nodes.find((x) => x.id === nodeSel);
+  const errs = G.nodes.filter((x) => x.err);
+  return `<div class="studio">
+  <div class="canvas" id="canvas" tabindex="0" aria-label="动作图画布：拖动空白平移，滚轮缩放，方向键移动选中节点">
+    <div class="studio-bar"><div class="grp">
+        <button class="icon-btn" title="撤销 Ctrl Z" aria-label="撤销" onclick="undoStep()"><svg class="i"><use href="#i-refresh"/></svg></button></div>
+      <div class="grp"><button class="icon-btn" aria-label="缩小" onclick="zoom(-0.1)">−</button><button class="btn ghost" style="height:28px;min-width:54px" onclick="view={x:20,y:30,z:.9};paint()" id="zl">${Math.round(view.z * 100)}%</button><button class="icon-btn" aria-label="放大" onclick="zoom(0.1)">+</button></div>
+      <div class="grp"><button class="btn ghost" style="height:28px" onclick="toast('预览：在${esc(cur.name)}身上试播草稿，不影响已发布版本')"><svg class="i"><use href="#i-play"/></svg>试播</button>
+        <button class="btn primary" style="height:28px" ${errs.length ? 'disabled title="先解决诊断问题"' : ''}>发布</button></div></div>
+    <div class="layer" id="layer"><svg class="wires" id="wires"></svg>${G.nodes.map(nodeHtml).join('')}</div>
+    <div class="diag-bar">${errs.length ? `<span class="tag err">${errs.length} 个问题</span><span>${esc(errs[0].t)}：${esc(errs[0].err)}</span><button class="btn ghost" style="height:24px" onclick="nodeSel='${errs[0].id}';renderView()">定位</button>` : '<span class="tag ok">校验通过</span>'}</div>
+    <div class="minimap" aria-hidden="true">${G.nodes.map((x) => `<i style="left:${8 + x.x / 9}px;top:${8 + x.y / 7}px"></i>`).join('')}<b style="left:6px;top:6px;width:90px;height:60px"></b></div>
+  </div>
+  <aside class="inspector" aria-label="检视器">
+    <h3>节点库</h3>
+    <div class="palette-nodes">${Object.entries(NODE_KIND).map(([k, [t, c]]) => `<button style="--k:${c}" onclick="addNode('${k}')"><i></i>${t}<span class="muted" style="margin-left:auto">添加</span></button>`).join('')}</div>
+    <h3>检视 · ${esc(n.t)}</h3>
+    <div class="field"><label>名称</label><input class="input" value="${esc(n.t)}" oninput="G.nodes.find(x=>x.id==='${n.id}').t=this.value;paint(true)"></div>
+    <div class="field"><label>类型</label><input class="input" value="${NODE_KIND[n.k][0]}" disabled></div>
+    ${n.k === 'clip' ? `<div class="field"><label>片段</label><select class="input">${CLIPS.map((c) => `<option ${c.name === n.t ? 'selected' : ''}>${c.name}</option>`).join('')}</select></div>
+      <div class="field"><label>阶段</label><div class="seg"><button aria-pressed="true">start</button><button aria-pressed="true">loop</button><button aria-pressed="false">end</button></div></div>` : ''}
+    ${n.k === 'cond' ? `<div class="field"><label>触发</label><select class="input"><option>事件</option><option>时间</option><option>状态参数</option></select></div>
+      <div class="field"><label>优先级</label><select class="input"><option>高（可抢占）</option><option>普通</option><option>低</option></select></div>` : ''}
+    ${n.err ? `<div class="banner err" style="margin:0 0 12px"><span>${esc(n.err)}</span></div>` : ''}
+    <button class="btn danger-text" onclick="delNode('${n.id}')"><svg class="i"><use href="#i-trash"/></svg>删除节点</button>
+    <p class="muted" style="margin-top:16px">工作台只改草稿；发布时用和程序配置同一个校验器检查，正在播放的实例不会被直接改动。</p>
+  </aside></div>`;
+};
+function nodeHtml(n) {
+  return `<div class="node ${n.run ? 'running' : ''} ${n.err ? 'err' : ''}" data-id="${n.id}" aria-selected="${n.id === nodeSel}" style="left:${n.x}px;top:${n.y}px;--k:${NODE_KIND[n.k][1]}" tabindex="0">
+    ${n.k !== 'state' ? '<span class="port in"></span>' : ''}<div class="nh"><i></i>${esc(n.t)}</div><div class="nb">${n.b.map((l) => `<span>${esc(l)}</span>`).join('')}</div>${n.k !== 'exit' ? '<span class="port out"></span>' : ''}</div>`;
+}
+function wires() {
+  const at = (id) => G.nodes.find((n) => n.id === id);
+  return G.edges.filter(([a, b]) => at(a) && at(b)).map(([a, b, c]) => { const A = at(a), B = at(b), x1 = A.x + 172, y1 = A.y + 19, x2 = B.x, y2 = B.y + 19, m = Math.max(40, (x2 - x1) / 2);
+    return `<path class="${c || ''}" d="M${x1} ${y1} C${x1 + m} ${y1} ${x2 - m} ${y2} ${x2} ${y2}"/>`; }).join('');
+}
+function paint(textOnly) {
+  const l = $('#layer'); if (!l) return;
+  l.style.transform = `translate(${view.x}px,${view.y}px) scale(${view.z})`;
+  $('#zl').textContent = Math.round(view.z * 100) + '%';
+  if (textOnly) { G.nodes.forEach((n) => { const el = $(`.node[data-id="${n.id}"] .nh`); if (el) el.lastChild.textContent = n.t; }); }
+  $('#wires').innerHTML = wires();
+}
+function zoom(d) { view.z = Math.min(1.6, Math.max(0.4, +(view.z + d).toFixed(2))); paint(); }
+function snapshot() { undo.push(JSON.stringify(G)); if (undo.length > 50) undo.shift(); }
+function undoStep() { if (!undo.length) return toast('没有可撤销的步骤'); G = JSON.parse(undo.pop()); renderView(); }
+function addNode(k) { snapshot(); const id = 'n' + Date.now(); G.nodes.push({ id, k, t: '新' + NODE_KIND[k][0], x: (-view.x + 260) / view.z, y: (-view.y + 420) / view.z, b: ['未配置'] }); nodeSel = id; renderView(); }
+function delNode(id) { if (G.nodes.length <= 1) return; snapshot(); G.nodes = G.nodes.filter((n) => n.id !== id); G.edges = G.edges.filter(([a, b]) => a !== id && b !== id); nodeSel = G.nodes[0].id; renderView(); }
+function bindStudio() {
+  const cv = $('#canvas'); paint();
+  let mode = null, sx, sy, ox, oy, node, selChanged = false;
+  cv.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('.studio-bar, .diag-bar, .minimap')) return;
+    const el = e.target.closest('.node'); sx = e.clientX; sy = e.clientY; cv.setPointerCapture(e.pointerId);
+    if (el) { node = G.nodes.find((n) => n.id === el.dataset.id); snapshot(); mode = 'node'; ox = node.x; oy = node.y;
+      selChanged = nodeSel !== node.id; nodeSel = node.id; document.querySelectorAll('.node').forEach((x) => x.setAttribute('aria-selected', x.dataset.id === nodeSel)); }
+    else { mode = 'pan'; ox = view.x; oy = view.y; cv.classList.add('panning'); }
+  });
+  cv.addEventListener('pointermove', (e) => {
+    if (!mode) return; const dx = e.clientX - sx, dy = e.clientY - sy;
+    if (mode === 'pan') { view.x = ox + dx; view.y = oy + dy; paint(); }
+    else { node.x = Math.round((ox + dx / view.z) / 10) * 10; node.y = Math.round((oy + dy / view.z) / 10) * 10; const el = $(`.node[data-id="${node.id}"]`); el.style.left = node.x + 'px'; el.style.top = node.y + 'px'; $('#wires').innerHTML = wires(); }
+  });
+  cv.addEventListener('pointerup', () => { const re = mode === 'node' && selChanged; mode = null; selChanged = false; cv.classList.remove('panning'); if (re) { renderView(); $('#canvas').focus(); } });
+  cv.addEventListener('wheel', (e) => { e.preventDefault(); zoom(e.deltaY < 0 ? 0.1 : -0.1); }, { passive: false });
+  cv.addEventListener('keydown', (e) => {
+    const n = G.nodes.find((x) => x.id === nodeSel); const step = e.shiftKey ? 50 : 10;
+    const mv = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+    if (mv && n) { e.preventDefault(); n.x += mv[0]; n.y += mv[1]; renderView(); $('#canvas').focus(); }
+    if ((e.key === 'Delete' || e.key === 'Backspace') && n) delNode(n.id);
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); undoStep(); }
+    if (e.key === 'Tab' && !e.shiftKey) { e.preventDefault(); const i = G.nodes.indexOf(n); nodeSel = G.nodes[(i + 1) % G.nodes.length].id; renderView(); $('#canvas').focus(); }
+  });
+}
+// 能力：每宠只做“选择与挂载”，资源本体在设置/资源库
+VIEWS['pet:ability'] = () => {
+  const pr = preset(cur.preset);
+  return `<div class="scroll"><div class="wrap">
+  <div class="lead"><div><h2>能力</h2><p>${esc(cur.name)}用哪个模型、能查什么、会什么、能动什么。资源本身在设置与资源库里维护。</p></div></div>
+  <div class="card"><div class="card-h"><h3>对话模型</h3><span class="sp"></span><button class="btn ghost" onclick="goSet('presets')">管理预设 ›</button></div><div class="card-b">
+    <div class="field" style="margin:0"><label for="bp">绑定的 API 预设</label>
+      <select id="bp" class="input" onchange="cur.preset=this.value;cur.consent=false;renderAll()">${PRESETS.filter((p) => p.kind !== 'Embedding').map((p) => `<option value="${p.id}" ${p.id === cur.preset ? 'selected' : ''}>${esc(p.name)} · ${esc(p.model)}</option>`).join('')}</select>
+      <span class="help">${esc(pr.ep)}${pr.out ? ' · 外部端点' : ' · 本机回环'}</span></div>
+    ${pr.out ? `<div class="consent ${cur.consent ? 'on' : ''}" style="margin-top:14px">
+      <button class="switch" role="switch" aria-checked="${!!cur.consent}" aria-label="允许外传" onclick="cur.consent=!cur.consent;renderAll()"></button>
+      <div><b>允许${esc(cur.name)}把以下内容发往「${esc(pr.name)}」</b><ul><li>伙伴人设</li><li>获准注入的私密记忆与已挂载知识库片段</li><li>当前会话内容</li></ul>
+      <div class="muted" style="margin-top:6px">许可只属于这位伙伴的本次进程；换预设或重启后需重新允许。</div></div></div>` : ''}
+  </div></div>
+  <div class="card"><div class="card-h"><h3>知识库</h3><span class="muted">可查阅，不可写入</span><span class="sp"></span><button class="btn ghost" onclick="goLib('kb')">资源库 ›</button></div>
+    <ul class="rows">${KBS.map((k) => `<li><svg class="i" style="color:var(--ink-3)"><use href="#i-kb"/></svg><div class="grow">${esc(k.name)}<small>${k.docs} 篇 · ${k.idx}</small></div>
+      <button class="mini-switch" role="switch" aria-label="挂载 ${esc(k.name)}" aria-checked="${cur.kb.includes(k.id)}" onclick="toggleIn(cur.kb,'${k.id}')"></button></li>`).join('')}</ul></div>
+  <div class="card"><div class="card-h"><h3>Skill</h3><span class="sp"></span><button class="btn ghost" onclick="goLib('skill')">资源库 ›</button></div>
+    <ul class="rows">${SKILLS.map((k) => `<li><svg class="i" style="color:var(--ink-3)"><use href="#i-skill"/></svg><div class="grow">${esc(k.name)}<small>${esc(k.desc)}</small></div>
+      <button class="mini-switch" role="switch" aria-label="启用 ${esc(k.name)}" aria-checked="${cur.sk.includes(k.id)}" onclick="toggleIn(cur.sk,'${k.id}')"></button></li>`).join('')}</ul></div>
+  <div class="card"><div class="card-h"><h3>工具权限</h3><span class="muted">模型只能提议，执行由宿主裁决并留回执</span></div>
+    <ul class="rows">${TOOLS.map((t) => `<li><svg class="i" style="color:var(--ink-3)"><use href="#i-tool"/></svg><div class="grow">${esc(t.name)} <span class="risk ${t.risk}">${t.risk === 'hi' ? '高风险' : '中风险'}</span><small>${esc(t.desc)}</small></div>
+      <div class="policy" role="group" aria-label="${esc(t.name)} 权限">${[['deny', '禁止'], ['ask', '每次询问'], ['allow', '允许']].map(([v, l]) =>
+        `<button data-v="${v}" aria-pressed="${cur.tools[t.id] === v}" ${t.risk === 'hi' && v === 'allow' ? 'disabled title="高风险工具不提供常驻允许"' : ''} onclick="cur.tools['${t.id}']='${v}';renderView()">${l}</button>`).join('')}</div></li>`).join('')}</ul></div>
+</div></div>`;
+};
+VIEWS['pet:profile'] = () => `<div class="scroll"><div class="wrap">
+  <div class="lead"><div><h2>档案</h2><p>名字与人设。每位伙伴的记忆与会话彼此独立。</p></div></div>
+  <div class="field"><label for="pn">名字</label><input id="pn" class="input" value="${esc(cur.name)}" maxlength="24" /></div>
+  <div class="field"><label>人设 <span class="muted" style="font-weight:400">受保护，普通记忆写入无法修改</span></label><textarea class="input" rows="4">温柔、话不多，喜欢在你忙完之后问一句“今天怎么样”。</textarea></div>
+  <div class="card"><div class="card-b"><details class="more"><summary>实例详情</summary>
+    <dl class="kv"><dt>实例 ID</dt><dd>buddy-${cur.id}-7f3a…c21</dd><dt>档案 / 人设 / 模型</dt><dd>r4 / r2 / r3</dd><dt>私有域</dt><dd>由受信注册服务签发</dd></dl></details></div></div>
+  <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px"><button class="btn primary" onclick="toast('改名只推进档案版本（预览）')">保存</button></div>
+</div></div>`;
+// ---------- 资源库（主从两栏） ----------
+const usedBy = (field, id) => PETS.filter((p) => field === 'tools' ? p.tools[id] !== 'deny' : p[field].includes(id));
+const petsInline = (list) => list.length ? `<span class="pets-inline">${list.map((p) => `<span style="--ph:${p.h}" title="${esc(p.name)}">${petArt(p)}</span>`).join('')}</span>` : '<span class="muted">未使用</span>';
+function md(items, selId, kind, addLabel, body) {
+  return `<div class="md"><div class="md-list"><div class="hd"><span>${items.length} 项</span><button class="btn ghost" style="height:26px" onclick="toast('${addLabel}（预览）')"><svg class="i"><use href="#i-plus"/></svg>${addLabel}</button></div>
+    ${items.map((it) => `<button class="md-item" aria-current="${it.id === selId}" onclick="libSel['${kind}']='${it.id}';renderView()">
+      <span class="ic"><svg class="i"><use href="#${it.ic}"/></svg></span><span class="t">${esc(it.name)}</span><span class="end">${it.end || ''}</span><span class="s">${esc(it.sub)}</span></button>`).join('')}</div>
+    <div class="md-body"><div class="wrap">${body}</div></div></div>`;
+}
+VIEWS['library:kb'] = () => {
+  const k = KBS.find((x) => x.id === libSel.kb);
+  return md(KBS.map((x) => ({ id: x.id, name: x.name, sub: `${x.docs} 篇 · ${x.idx}`, ic: 'i-kb' })), k.id, 'kb', '新建知识库', `
+    <div class="lead"><div><h2>${esc(k.name)}</h2><p>共享知识库：挂载它的伙伴都能查阅，但伙伴不能写入；编辑只在这里由你完成。</p></div><span class="sp"></span>
+      <button class="btn ghost" onclick="toast('已请求重建索引（预览）')"><svg class="i"><use href="#i-refresh"/></svg>重建索引</button><button class="btn primary"><svg class="i"><use href="#i-plus"/></svg>导入文档</button></div>
+    <div class="stat-grid"><div class="card stat"><div class="v">${k.docs}</div><div class="l">文档</div></div><div class="card stat"><div class="v">${k.size}</div><div class="l">原文大小</div></div><div class="card stat"><div class="v" style="font-size:14px;padding-top:4px">${k.idx}</div><div class="l">检索索引（可重建派生视图）</div></div></div>
+    <div class="card"><div class="card-h"><h3>文档</h3><span class="sp"></span><input class="input" style="width:200px;height:28px" placeholder="搜索文档…"></div>
+      <ul class="rows">${['常见过敏原与替代食材.md', '雨天出行清单.md', '睡眠卫生小贴士.md'].map((d, i) => `<li><svg class="i" style="color:var(--ink-3)"><use href="#i-mem"/></svg><div class="grow">${d}<small>版本 ${i + 2} · 10/2${i} 更新</small></div><button class="btn ghost" style="height:28px" onclick="toast('打开编辑器（预览）')"><svg class="i"><use href="#i-edit"/></svg>编辑</button></li>`).join('')}</ul></div>
+    <div class="card"><div class="card-h"><h3>编辑 · 雨天出行清单.md</h3><span class="sp"></span><span class="muted">保存后按版本提交并更新索引</span></div><div class="card-b">
+      <textarea class="input doc" rows="7">## 雨天出行\n- 折叠伞放包里\n- 鞋子选防滑底\n- 书店、咖啡馆、美术馆都是好去处</textarea>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px"><button class="btn ghost">放弃</button><button class="btn primary">保存版本</button></div></div></div>
+    <div class="card"><div class="card-h"><h3>挂载它的伙伴</h3><span class="sp"></span>${petsInline(usedBy('kb', k.id))}</div></div>`);
+};
+VIEWS['library:skill'] = () => {
+  const k = SKILLS.find((x) => x.id === libSel.skill);
+  return md(SKILLS.map((x) => ({ id: x.id, name: x.name, sub: `v${x.ver} · ${x.src}`, ic: 'i-skill' })), k.id, 'skill', '加载 Skill', `
+    <div class="lead"><div><h2>${esc(k.name)}</h2><p>${esc(k.desc)}</p></div><span class="sp"></span><button class="btn ghost">重新加载</button><button class="btn danger-text">卸载</button></div>
+    <div class="card"><div class="card-b"><dl class="kv"><dt>版本</dt><dd>${k.ver}</dd><dt>来源</dt><dd>${k.src} · skills/${k.id}/SKILL.md</dd><dt>完整性</dt><dd>目录快照完整</dd></dl></div></div>
+    <div class="card"><div class="card-h"><h3>声明需要的能力</h3><span class="muted">Skill 只是说明与流程，不自带执行权</span></div>
+      <ul class="rows"><li><svg class="i" style="color:var(--ink-3)"><use href="#i-tool"/></svg><div class="grow">打开网址<small>由伙伴「能力 › 工具权限」决定是否可用</small></div><span class="risk mid">中风险</span></li></ul></div>
+    <div class="card"><div class="card-h"><h3>启用它的伙伴</h3><span class="sp"></span>${petsInline(usedBy('sk', k.id))}</div></div>`);
+};
+VIEWS['library:tool'] = () => {
+  const t = TOOLS.find((x) => x.id === libSel.tool);
+  return md(TOOLS.map((x) => ({ id: x.id, name: x.name, sub: x.desc, ic: 'i-tool', end: `<span class="risk ${x.risk}">${x.risk === 'hi' ? '高' : '中'}</span>` })), t.id, 'tool', '添加工具', `
+    <div class="lead"><div><h2>${esc(t.name)}</h2><p>${esc(t.desc)}。工具执行状态以宿主账本与回执为准，模型只能提议。</p></div></div>
+    <div class="card"><div class="card-h"><h3>各伙伴的权限</h3><span class="sp"></span><span class="muted">也可在伙伴「能力」里改</span></div>
+      <ul class="rows">${PETS.map((p) => `<li><span class="pets-inline"><span style="--ph:${p.h}">${petArt(p)}</span></span><div class="grow">${esc(p.name)}</div>
+        <div class="policy">${[['deny', '禁止'], ['ask', '每次询问'], ['allow', '允许']].map(([v, l]) => `<button data-v="${v}" aria-pressed="${p.tools[t.id] === v}" ${t.risk === 'hi' && v === 'allow' ? 'disabled' : ''} onclick="PETS.find(x=>x.id==='${p.id}').tools['${t.id}']='${v}';renderView()">${l}</button>`).join('')}</div></li>`).join('')}</ul></div>
+    <div class="card"><div class="card-h"><h3>最近执行回执</h3></div><ul class="tl">
+      <li><span class="seq">#31</span><span class="run">团子</span><span>用户确认后执行</span><span class="tag ok">已执行</span></li>
+      <li><span class="seq">#30</span><span class="run">小栗</span><span>用户拒绝</span><span class="tag">未执行</span></li>
+      <li><span class="seq">#29</span><span class="run">团子</span><span>执行中断，结果未知，不自动重试</span><span class="tag warn">未知</span></li></ul></div>`);
+};
+// ---------- 设置 ----------
+VIEWS['settings:presets'] = () => {
+  const p = preset(presetSel);
+  const users = PETS.filter((x) => x.preset === p.id);
+  return md(PRESETS.map((x) => ({ id: x.id, name: x.name, sub: `${x.kind} · ${x.model}`, ic: x.kind === 'Embedding' ? 'i-kb' : 'i-key', end: x.out ? '<svg class="i" style="width:14px;height:14px;color:var(--warn)" aria-label="外部端点"><use href="#i-globe"/></svg>' : '' })), p.id, 'preset', '新建预设', `
+    <div class="lead"><div><h2>${esc(p.name)}</h2><p>连接信息集中在这里；伙伴只绑定预设，发送许可仍由每位伙伴单独给。</p></div><span class="sp"></span>
+      <button class="btn ghost" onclick="toast('只发送一条固定探测文本（预览）')">测试连接</button></div>
+    <div class="card"><div class="card-b">
+      <div class="grid2"><div class="field"><label>名称</label><input class="input" value="${esc(p.name)}"></div>
+        <div class="field"><label>类型</label><select class="input"><option ${p.kind === 'OpenAI 兼容' ? 'selected' : ''}>OpenAI 兼容</option><option ${p.kind === 'Embedding' ? 'selected' : ''}>Embedding</option><option>Rerank</option></select></div></div>
+      <div class="field"><label>端点</label><input class="input" value="${esc(p.ep)}"></div>
+      <div class="grid2"><div class="field"><label>模型</label><input class="input" value="${esc(p.model)}"></div>
+        <div class="field"><label>API Key</label><input class="input" type="password" placeholder="${p.key ? '已保存本次进程凭据；留空保留' : '未配置'}">
+          <span class="help">只在桌面宿主进程内，不写入磁盘。配置 Key 不等于允许外传。</span></div></div>
+      <details class="more"><summary>高级参数</summary><div class="grid2" style="margin-top:12px"><div class="field"><label>超时（秒）</label><input class="input" value="60"></div><div class="field"><label>最大输出 tokens</label><input class="input" value="1024"></div></div></details>
+    </div></div>
+    <div class="card"><div class="card-h"><h3>绑定此预设的伙伴</h3><span class="sp"></span>${petsInline(users)}</div>
+      <div class="card-b muted">修改端点或模型后，已绑定伙伴的发送许可会失效，需要在各自的「能力」里重新允许。</div></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px"><button class="btn danger-text" ${users.length ? 'disabled title="仍有伙伴绑定"' : ''}>删除预设</button><span class="sp" style="flex:1"></span><button class="btn ghost">放弃修改</button><button class="btn primary" onclick="toast('已提交给宿主，等待确认（预览）')">保存</button></div>`);
+};
+// 预设列表复用 md() 的 libSel 写入，这里把 'preset' 键映射回 presetSel
+Object.defineProperty(libSel, 'preset', { set: (v) => (presetSel = v), get: () => presetSel });
+VIEWS['settings:general'] = () => `<div class="scroll"><div class="wrap">
+  <div class="lead"><div><h2>通用</h2><p>应用级行为。</p></div></div>
+  <div class="card"><ul class="rows">
+    <li><div class="grow">开机自启<small>登录 Windows 后在托盘启动</small></div><button class="mini-switch" role="switch" aria-checked="false" onclick="this.setAttribute('aria-checked',this.getAttribute('aria-checked')!=='true')"></button></li>
+    <li><div class="grow">关闭主窗口时<small>桌宠不受影响</small></div><select class="input" style="width:160px"><option>隐藏到托盘</option><option>退出应用</option></select></li>
+    <li><div class="grow">界面外观</div><div class="seg"><button aria-pressed="true">跟随系统</button><button aria-pressed="false">浅色</button><button aria-pressed="false">深色</button></div></li>
+    <li><div class="grow">桌宠置顶<small>全屏应用时自动让位</small></div><button class="mini-switch" role="switch" aria-checked="true" onclick="this.setAttribute('aria-checked',this.getAttribute('aria-checked')!=='true')"></button></li>
+    <li><div class="grow">退出应用<small>未保存的编辑会先提示</small></div><button class="btn" onclick="confirmBox('退出 Moe Buddy？','控制中心、所有桌宠与后台都会结束。','退出')"><svg class="i"><use href="#i-exit"/></svg>退出</button></li>
+  </ul></div></div></div>`;
+VIEWS['settings:privacy'] = () => `<div class="scroll"><div class="wrap">
+  <div class="lead"><div><h2>隐私与授权</h2><p>默认全部关闭；每一项都要你显式打开。</p></div></div>
+  <div class="card"><ul class="rows">
+    <li><div class="grow">本地保存会话原文<small>保存在数据目录，可随时清除</small></div><button class="mini-switch" role="switch" aria-checked="true"></button></li>
+    <li><div class="grow">记录运行诊断<small>仅内存、有界，不落盘</small></div><button class="mini-switch" role="switch" aria-checked="true"></button></li>
+    <li><div class="grow">伙伴之间互相发消息<small>多宠协作，尚未实现</small></div><button class="mini-switch" role="switch" aria-checked="false" disabled></button></li>
+  </ul></div>
+  <div class="card"><div class="card-h"><h3>授权</h3></div><div class="card-b" style="display:flex;gap:12px;align-items:center">
+    <span class="muted" style="flex:1">撤回后清空界面上的聊天、草稿、配置与记忆展示；此处不提供重新授权。</span>
+    <button class="btn danger-text" onclick="confirmBox('撤回本次授权？','界面展示与草稿会被清空，且不能在此重新授权。','确认撤回')"><svg class="i"><use href="#i-lock"/></svg>撤回授权</button></div></div></div></div>`;
+VIEWS['settings:hotkeys'] = () => `<div class="scroll"><div class="wrap">
+  <div class="lead"><div><h2>快捷键</h2></div></div>
+  <div class="card"><ul class="rows">${[['唤起当前伙伴的聊天气泡', 'Alt Space'], ['打开控制中心', 'Ctrl Alt M'], ['命令面板', 'Ctrl K'], ['收起侧栏', 'Ctrl B'], ['暂停所有桌宠', 'Ctrl Alt P']].map(([a, k]) => `<li><div class="grow">${a}</div><span class="kbd" style="font-size:12px;padding:2px 8px">${k}</span></li>`).join('')}</ul></div></div></div>`;
+VIEWS['diag'] = () => `<div class="scroll"><div class="wrap">
+  <div class="lead"><div><h2>运行诊断</h2><p>只显示宿主授权的有界事件。「完成」与「已写入」分开呈现。</p></div><span class="sp"></span><button class="btn ghost"><svg class="i"><use href="#i-refresh"/></svg>刷新</button></div>
+  <div class="filters"><div class="seg"><button aria-pressed="true">全部</button><button aria-pressed="false">聊天</button><button aria-pressed="false">工具</button><button aria-pressed="false">异常</button></div></div>
+  <div class="card"><ul class="tl">
+    <li><span class="seq">#118</span><span class="run">团子·a3</span><span>回复已写入会话</span><span class="tag ok">已写入</span></li>
+    <li><span class="seq">#117</span><span class="run">团子·a3</span><span>模型请求完成</span><span class="tag">完成</span></li>
+    <li class="gap"><span class="seq">#103–116</span><span>14 条事件已按容量淘汰，不再可查</span></li>
+    <li><span class="seq">#102</span><span class="run">小栗·b1</span><span>请求结果未知，未自动重试</span><span class="tag warn">未知</span></li>
+    <li><span class="seq">#101</span><span class="run">小栗·b1</span><span>端点拒绝连接</span><span class="tag err">失败</span></li></ul></div></div></div>`;
+// ---------- 桌面：桌宠、气泡、OSD ----------
+function petPos(p) { return { x: p.x * innerWidth - 52, y: p.y * innerHeight - 52 }; }
+function renderPets() {
+  $('#pets').innerHTML = PETS.filter((p) => p.on).map((p) => { const { x, y } = petPos(p);
+    return `<div class="dpet ${p.paused ? 'paused' : ''}" data-id="${p.id}" style="left:${x}px;top:${y}px;--h:${p.h}" tabindex="0" role="button"
+      aria-label="${esc(p.name)}：双击聊天，右键菜单，拖动移动">${petArt(p)}${p.paused ? '<span class="zz">z z</span>' : ''}<span class="nm">${esc(p.name)}</span></div>`; }).join('');
+  document.querySelectorAll('.dpet').forEach(bindPet);
+}
+function renderTray() { $('#trayPets').innerHTML = PETS.filter((p) => p.on).map((p) => `<span style="--ph:${p.h}">${petArt(p)}</span>`).join(''); }
+function bindPet(el) {
+  const p = PETS.find((x) => x.id === el.dataset.id);
+  let sx, sy, ox, oy, moved = false;
+  el.addEventListener('pointerdown', (e) => { if (e.button !== 0) return; el.setPointerCapture(e.pointerId); sx = e.clientX; sy = e.clientY; ox = el.offsetLeft; oy = el.offsetTop; moved = false; });
+  el.addEventListener('pointermove', (e) => { if (sx == null) return; const dx = e.clientX - sx, dy = e.clientY - sy;
+    if (!moved && Math.hypot(dx, dy) < 4) return; moved = true; el.classList.add('dragging'); el.style.left = ox + dx + 'px'; el.style.top = oy + dy + 'px'; closeFloat(); });
+  el.addEventListener('pointerup', () => { if (moved) { p.x = (el.offsetLeft + 52) / innerWidth; p.y = (el.offsetTop + 52) / innerHeight; } sx = null; el.classList.remove('dragging'); });
+  el.addEventListener('dblclick', () => openBubble(p));
+  el.addEventListener('keydown', (e) => { if (e.key === 'Enter') openBubble(p); if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) { e.preventDefault(); const r = el.getBoundingClientRect(); openOsd(p, r.right, r.top); } });
+  el.addEventListener('contextmenu', (e) => { e.preventDefault(); openOsd(p, e.clientX, e.clientY); });
+}
+function place(box, p, w, h) {
+  const r = $(`.dpet[data-id="${p.id}"]`).getBoundingClientRect();
+  let x = r.left + r.width / 2 - w / 2, y = r.top - h - 14;
+  if (y < 10) y = r.bottom + 14;
+  x = Math.max(10, Math.min(innerWidth - w - 10, x));
+  box.style.left = x + 'px'; box.style.top = y + 'px';
+}
+let bubblePet = null;
+function openBubble(p) {
+  closeFloat(); bubblePet = p; const b = $('#bubble'); applyTheme(b, p);
+  b.innerHTML = `<div class="bh"><span class="av" style="width:24px;height:24px;border-radius:8px;display:grid;place-items:center;background:var(--accent-soft)">${petArt(p).replace('<svg', '<svg style="width:20px;height:20px"')}</span><b>${esc(p.name)}</b><span class="sp"></span>
+    <button class="icon-btn" title="在控制中心打开完整对话" aria-label="展开到控制中心" onclick="closeFloat();pickPet('${p.id}');goPet('chat');openMain()"><svg class="i"><use href="#i-expand"/></svg></button>
+    <button class="icon-btn" aria-label="关闭" onclick="closeFloat()"><svg class="i"><use href="#i-close"/></svg></button></div>
+    ${bubbleHistory(p)}
+    <form onsubmit="event.preventDefault();sendFrom(this.querySelector('textarea'), true)"><textarea rows="1" placeholder="说点什么…  Esc 关闭" onkeydown="enterSend(event,this,true)"></textarea>
+      <button class="send" type="submit" aria-label="发送"><svg class="i" style="width:14px;height:14px"><use href="#i-send"/></svg></button></form>
+    <div class="bf">${trustLine(p).replace('class="trust"', 'class="trust" style="height:20px;padding:0 4px"')}<span>${esc(preset(p.preset).name)}</span></div>`;
+  b.classList.add('on'); place(b, p, 330, b.offsetHeight); $('#bl').scrollTop = 1e6; b.querySelector('textarea').focus();
+}
+function enterSend(e, ta, bubble) { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendFrom(ta, bubble); } if (e.key === 'Escape') closeFloat(); }
+function sendFrom(ta, bubble) {
+  const t = ta.value.trim(); if (!t) return; const p = bubble ? bubblePet : cur;
+  CHATS[p.id].push({ r: 'me', t }); ta.value = '';
+  if (bubble) { $('#bl').insertAdjacentHTML('beforeend', `<div class="me">${esc(t)}</div><div class="pet muted"><span class="typing"><span></span><span></span><span></span></span></div>`); $('#bl').scrollTop = 1e6;
+    setTimeout(() => { const last = $('#bl .pet:last-child'); if (last) last.textContent = '（预览不生成回复）'; }, 1200); }
+  else renderView();
+  if (scope === 'pet' && cur.id === p.id && sub === 'chat' && bubble) renderView();
+}
+// OSD：数据驱动的多级菜单树，叶子是动作，带 children 的节点向侧面展开
+function osdTree(p) {
+  return [
+    { t: '和我聊天', ic: 'i-chat', k: '双击', run: () => openBubble(p) },
+    { t: '问我点什么', ic: 'i-sparkle', run: () => openChoice(p) },
+    { t: '互动', ic: 'i-hand', children: [
+      { t: '摸摸头', run: () => toast(`${p.name} 蹭了蹭你（占位动作）`) },
+      { t: '喂食', children: [{ t: '小鱼干' }, { t: '牛奶' }, { t: '草莓蛋糕' }] },
+      { t: '玩耍', children: [{ t: '毛线球' }, { t: '捉迷藏' }] },
+      { t: '让它睡觉' },
+    ] },
+    { t: '陪我做事', ic: 'i-sparkle', children: [
+      { t: '专注', children: [{ t: '25 分钟' }, { t: '50 分钟' }, { t: '自定义…' }] },
+      { t: '提醒我…' },
+      { t: '今日小结' },
+    ] },
+    { t: '动作', ic: 'i-play', children: [{ t: '待机', chk: true }, { t: '开心' }, { t: '睡觉' }, { sep: true }, { t: p.paused ? '继续播放' : '暂停动画', run: () => { p.paused = !p.paused; renderAll(); } }, { t: '在工作台编辑…', run: () => { pickPet(p.id); openScope('studio'); openMain(); } }] },
+    { t: '切换预设', ic: 'i-key', children: PRESETS.filter((x) => x.kind !== 'Embedding').map((x) => ({ t: x.name, chk: x.id === p.preset, run: () => { p.preset = x.id; p.consent = false; renderAll(); toast(`${p.name} 已切换到「${x.name}」，外传许可需重新允许`); } })) },
+    { sep: true },
+    { t: '记忆', ic: 'i-mem', run: () => { pickPet(p.id); goPet('memory'); openMain(); } },
+    { t: '能力与设置', ic: 'i-skill', run: () => { pickPet(p.id); goPet('ability'); openMain(); } },
+    { t: '打开控制中心', ic: 'i-window', run: () => { pickPet(p.id); openMain(); } },
+    { sep: true },
+    { t: '置顶', ic: 'i-pin', chk: true },
+    { t: '隐藏这只伙伴', ic: 'i-eye', run: () => { p.on = false; renderAll(); toast(`${p.name} 已隐藏，可从控制中心或托盘找回`); } },
+    { t: '退出应用…', ic: 'i-exit', danger: true, run: () => { openMain(); confirmBox('退出 Moe Buddy？', '控制中心、所有桌宠与后台都会结束。', '退出'); } },
+  ];
+}
+function menuHtml(items, depth) {
+  return items.map((it, i) => it.sep ? '<div class="msep" role="separator"></div>'
+    : `<button class="mi ${it.danger ? 'danger' : ''}" role="menuitem" data-d="${depth}" data-i="${i}" ${it.children ? 'aria-haspopup="menu" aria-expanded="false"' : ''}>
+      ${it.ic ? `<svg class="i"><use href="#${it.ic}"/></svg>` : `<span class="chk">${it.chk ? '✓' : ''}</span>`}${esc(it.t)}
+      ${it.children ? '<span class="arr">›</span>' : it.k ? `<span class="k">${it.k}</span>` : it.ic && it.chk ? '<span class="k" style="color:var(--accent)">✓</span>' : ''}</button>`).join('');
+}
+let osdPet = null, osdPath = [];
+function openOsd(p, x, y) {
+  closeFloat(); osdPet = p; osdPath = [osdTree(p)];
+  const o = $('#osd'); applyTheme(o, p); o.style.left = x + 'px'; o.style.top = y + 'px'; o.classList.add('on');
+  o.innerHTML = `<div class="menu" data-level="0" style="left:0;top:0">
+    <div class="osd-head"><div class="r"><span class="pets-inline"><span style="--ph:${p.h};width:26px;height:26px;margin:0">${petArt(p)}</span></span><b>${esc(p.name)}</b>
+      <span class="muted" style="margin-left:auto">${esc(preset(p.preset).name)}</span></div>
+      <div class="meter"><span>心情</span><i style="--v:${p.mood}%"></i><span>${p.mood}</span></div>
+      <div class="meter"><span>精力</span><i style="--v:${p.energy}%"></i><span>${p.energy}</span></div></div>
+    ${menuHtml(osdPath[0], 0)}</div>`;
+  const m = o.querySelector('.menu'), r = m.getBoundingClientRect();
+  if (r.right > innerWidth - 8) o.style.left = x - r.width + 'px';
+  if (r.bottom > innerHeight - 50) o.style.top = Math.max(8, y - r.height) + 'px';
+  bindMenu(m); m.querySelector('.mi').focus();
+}
+function bindMenu(m) {
+  m.querySelectorAll('.mi').forEach((b) => {
+    const d = +b.dataset.d, it = osdPath[d][+b.dataset.i];
+    const open = () => openSub(b, d, it);
+    b.addEventListener('mouseenter', open);
+    b.addEventListener('focus', () => openSub(b, d, {})); // 焦点只收起更深层级；展开靠悬停或 → / Enter
+    b.addEventListener('click', () => { if (it.children) return; closeFloat(); (it.run || (() => toast(`「${it.t}」是占位选项`)))(); });
+    b.addEventListener('keydown', (e) => menuKey(e, b, d, it));
+  });
+}
+function openSub(b, d, it) {
+  document.querySelectorAll('#osd .menu').forEach((mm) => { if (+mm.dataset.level > d) mm.remove(); });
+  b.parentElement.querySelectorAll('.mi').forEach((x) => { x.classList.remove('open'); if (x.hasAttribute('aria-expanded')) x.setAttribute('aria-expanded', 'false'); });
+  osdPath.length = d + 1;
+  if (!it.children) return;
+  b.classList.add('open'); b.setAttribute('aria-expanded', 'true'); osdPath.push(it.children);
+  const o = $('#osd'), or = o.getBoundingClientRect(), br = b.getBoundingClientRect(), pr = b.parentElement.getBoundingClientRect();
+  const sm = document.createElement('div'); sm.className = 'menu'; sm.dataset.level = d + 1; sm.setAttribute('role', 'menu');
+  sm.innerHTML = menuHtml(it.children, d + 1); o.appendChild(sm);
+  // 级联方向一旦向左就保持向左，避免第三级翻回来盖住第一级；首级展开时预留两级宽度判断。
+  const goLeft = b.parentElement.dataset.dir === 'left' || pr.right + sm.offsetWidth * (d === 0 ? 2 : 1) > innerWidth - 8;
+  sm.dataset.dir = goLeft ? 'left' : 'right';
+  const left = goLeft ? pr.left - or.left - sm.offsetWidth + 4 : pr.right - or.left - 4;
+  let top = br.top - or.top - 5; if (br.top + sm.offsetHeight > innerHeight - 50) top = innerHeight - 50 - sm.offsetHeight - or.top;
+  sm.style.left = left + 'px'; sm.style.top = top + 'px'; bindMenu(sm);
+}
+function menuKey(e, b, d, it) {
+  const items = [...b.parentElement.querySelectorAll('.mi')], i = items.indexOf(b);
+  if (e.key === 'ArrowDown') { e.preventDefault(); items[(i + 1) % items.length].focus(); }
+  else if (e.key === 'ArrowUp') { e.preventDefault(); items[(i - 1 + items.length) % items.length].focus(); }
+  else if (e.key === 'ArrowRight' && it.children) { e.preventDefault(); openSub(b, d, it); $(`#osd .menu[data-level="${d + 1}"] .mi`)?.focus(); }
+  else if (e.key === 'ArrowLeft' && d > 0) { e.preventDefault(); $(`#osd .menu[data-level="${d - 1}"] .mi.open`)?.focus(); }
+  else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (it.children) { openSub(b, d, it); $(`#osd .menu[data-level="${d + 1}"] .mi`)?.focus(); } else b.click(); }
+  else if (e.key === 'Escape') closeFloat();
+}
+function closeFloat() { $('#osd').classList.remove('on'); $('#bubble').classList.remove('on'); }
+
+// 快捷气泡只露最近 3 条，完整历史去控制中心
+function bubbleHistory(p) {
+  const list = CHATS[p.id], recent = list.slice(-3);
+  const more = list.length > 3 ? `<button class="more-link" onclick="closeFloat();pickPet('${p.id}');goPet('chat');openMain()">查看全部 ${list.length} 条 ›</button>` : '';
+  return `<div class="bl" id="bl">${more}${recent.length ? recent.map((m) => `<div class="${m.r === 'me' ? 'me' : 'pet'}">${esc(m.t)}</div>`).join('') : '<div class="muted" style="padding:8px 0">还没说过话，打个招呼吧。</div>'}</div>`;
+}
+
+// 选项气泡：桌宠主动发问，给 2–4 个选项 + “自己说”；超时自动收起，不追问
+let choiceTimer = null, choicePet = null;
+const CHOICE_SETS = [
+  { q: '忙了一下午了，要不要休息一下？', opts: ['好，陪我歇 5 分钟', '再忙一会儿', '今天先别提醒了'] },
+  { q: '晚饭想吃点什么？', opts: ['面条', '米饭套餐', '随便，你推荐'] },
+  { q: '刚才那份笔记，要我帮你记下来吗？', opts: ['记到私密记忆', '放进「项目笔记」知识库', '不用'] },
+];
+let choiceIdx = 0;
+function openChoice(p, set) {
+  closeFloat(); clearTimeout(choiceTimer); choicePet = p;
+  set = set || CHOICE_SETS[choiceIdx++ % CHOICE_SETS.length];
+  const c = $('#choice'); applyTheme(c, p);
+  c.innerHTML = `<div class="say" role="status"><b>${esc(p.name)}</b>${esc(set.q)}
+      <button class="x" aria-label="收起" onclick="closeChoice('dismiss')"><svg class="i" style="width:12px;height:12px"><use href="#i-close"/></svg></button></div>
+    <div class="opts" role="group" aria-label="回答选项">${set.opts.map((o, i) => `<button class="opt" onclick="pickChoice(${i})"><span class="n">${i + 1}</span>${esc(o)}</button>`).join('')}
+      <button class="opt free" onclick="closeChoice('free')"><span class="n">↵</span>自己说…</button></div>
+    <div class="timer" aria-hidden="true"></div>`;
+  c.dataset.opts = JSON.stringify(set.opts);
+  c.classList.add('on'); place(c, p, 248, c.offsetHeight);
+  c.querySelector('.opt').focus();
+  choiceTimer = setTimeout(() => closeChoice('timeout'), 12000);
+}
+function pickChoice(i) {
+  const t = JSON.parse($('#choice').dataset.opts)[i];
+  CHATS[choicePet.id].push({ r: 'me', t });
+  closeChoice(); toast(`已回复「${t}」（作为一条普通消息交给宿主）`);
+  if (scope === 'pet' && cur.id === choicePet.id && sub === 'chat') renderView();
+}
+function closeChoice(why) {
+  clearTimeout(choiceTimer); $('#choice').classList.remove('on');
+  if (why === 'free') openBubble(choicePet);
+  if (why === 'timeout') toast(`${choicePet.name} 没等到回答，安静地收起了（不会追问）`);
+}
+document.addEventListener('keydown', (e) => {
+  if (!$('#choice').classList.contains('on') || /INPUT|TEXTAREA/.test(document.activeElement.tagName)) return;
+  const n = +e.key; const opts = JSON.parse($('#choice').dataset.opts || '[]');
+  if (n >= 1 && n <= opts.length) { e.preventDefault(); pickChoice(n - 1); }
+  if (e.key === 'Escape') closeChoice('dismiss');
+});
+// ---------- 自定义形象取色：取不透明像素中饱和度加权的平均色相 ----------
+function uploadArt(input) {
+  const f = input.files[0]; if (!f) return;
+  const r = new FileReader();
+  r.onload = () => { cur.img = r.result; cur.auto = true; autoTheme(); };
+  r.readAsDataURL(f);
+}
+function autoTheme() {
+  if (!cur.img) { renderAll(); return; }
+  const im = new Image();
+  im.onload = () => {
+    const c = document.createElement('canvas'); c.width = c.height = 48; const g = c.getContext('2d'); g.drawImage(im, 0, 0, 48, 48);
+    const d = g.getImageData(0, 0, 48, 48).data; let sx = 0, sy = 0, ws = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i + 3] < 128) continue;
+      const [r, gg, b] = [d[i] / 255, d[i + 1] / 255, d[i + 2] / 255], mx = Math.max(r, gg, b), mn = Math.min(r, gg, b), s = mx - mn;
+      if (s < 0.08) continue;
+      let h = mx === r ? ((gg - b) / s) % 6 : mx === gg ? (b - r) / s + 2 : (r - gg) / s + 4; h *= 60;
+      const a = (h * Math.PI) / 180; sx += Math.cos(a) * s; sy += Math.sin(a) * s; ws += s;
+    }
+    if (ws > 0) { cur.h = Math.round(((Math.atan2(sy, sx) * 180) / Math.PI + 360) % 360); cur.cm = Math.min(1.2, Math.max(0.35, (ws / (d.length / 4)) * 3)); }
+    else cur.cm = 0.15; // 近乎无彩色的形象：退成中性灰调主题
+    renderAll(); toast(`已从形象取色：色相 ${cur.h}`);
+  };
+  im.src = cur.img;
+}
+function liveTheme() { applyTheme($('#frame'), cur); $('#hv').textContent = cur.h; $('#cv').textContent = Math.round(cur.cm * 100) + '%'; renderRail(); renderPets(); renderTray(); }
+function toggleIn(arr, id) { const i = arr.indexOf(id); i < 0 ? arr.push(id) : arr.splice(i, 1); renderView(); }
+function newPet() {
+  const n = { id: 'p' + (PETS.length + 1), name: '新伙伴', shape: ['cat', 'bun', 'blob'][PETS.length % 3], h: (PETS.length * 97) % 360, cm: 1, preset: 'local', kb: [], sk: [], tools: { t1: 'deny', t2: 'deny', t3: 'deny', t4: 'deny' }, x: 0.5, y: 0.62, on: true, paused: false, mood: 60, energy: 80, img: null };
+  PETS.push(n); CHATS[n.id] = []; MEMS[n.id] = []; cur = n; scope = 'pet'; sub = 'profile'; renderAll(); toast('新伙伴从自己的故事开始，不继承其他伙伴的记忆');
+}
+
+// ---------- 主窗口 / 命令面板 / 杂项 ----------
+function closeMain() { $('#frame').classList.add('closed'); $('#tbMain').classList.remove('on'); toast('控制中心已隐藏，桌宠继续在桌面上'); }
+function openMain() { $('#frame').classList.remove('closed'); $('#tbMain').classList.add('on'); }
+function toggleMain() { $('#frame').classList.contains('closed') ? openMain() : closeMain(); }
+function commands() {
+  return [
+    ...Object.entries(PET_PAGES).map(([k, [t]]) => ({ g: '当前伙伴', t, run: () => goPet(k) })),
+    ...PETS.map((p) => ({ g: '切换伙伴', t: p.name, run: () => pickPet(p.id) })),
+    ...Object.entries(LIB_PAGES).map(([k, [t]]) => ({ g: '资源库', t, run: () => goLib(k) })),
+    ...Object.entries(SET_PAGES).map(([k, [t]]) => ({ g: '设置', t, run: () => goSet(k) })),
+    { g: '操作', t: '新建伙伴', run: newPet }, { g: '操作', t: '切换深浅色', run: toggleTheme }, { g: '操作', t: '运行诊断', run: () => openScope('diag') },
+  ];
+}
+let palIdx = 0, palItems = [];
+function openPalette() { $('#paletteScrim').classList.add('on'); $('#paletteInput').value = ''; palIdx = 0; renderPalette(); $('#paletteInput').focus(); }
+function renderPalette() {
+  const q = $('#paletteInput').value.trim(); palItems = commands().filter((c) => !q || (c.g + c.t).includes(q));
+  palIdx = Math.min(palIdx, Math.max(palItems.length - 1, 0)); let last = '', h = '';
+  palItems.forEach((c, i) => { if (c.g !== last) { h += `<li class="grp" role="presentation">${c.g}</li>`; last = c.g; }
+    h += `<li role="option" aria-selected="${i === palIdx}" onmouseenter="palIdx=${i};renderPalette()" onclick="runCmd(${i})">${esc(c.t)}</li>`; });
+  $('#paletteList').innerHTML = h || '<li class="grp">没有匹配项</li>';
+}
+function paletteKey(e) {
+  if (!palItems.length) return;
+  if (e.key === 'ArrowDown') { palIdx = (palIdx + 1) % palItems.length; renderPalette(); e.preventDefault(); }
+  if (e.key === 'ArrowUp') { palIdx = (palIdx - 1 + palItems.length) % palItems.length; renderPalette(); e.preventDefault(); }
+  if (e.key === 'Enter') runCmd(palIdx);
+}
+function runCmd(i) { const c = palItems[i]; closeAll(); c.run(); }
+function confirmBox(t, b, ok) { $('#dlgT').textContent = t; $('#dlgB').textContent = b; $('#dlgOk').textContent = ok; $('#dialogScrim').classList.add('on'); $('#dlgOk').focus(); }
+function closeAll() { document.querySelectorAll('.scrim').forEach((s) => s.classList.remove('on')); }
+let toastTimer;
+function toast(t) { const el = $('#toast'); el.textContent = t; el.classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('on'), 2200); }
+function toggleTheme() { const dark = document.documentElement.dataset.theme !== 'dark'; document.documentElement.dataset.theme = dark ? 'dark' : 'light'; $('#themeBtn use').setAttribute('href', dark ? '#i-sun' : '#i-moon'); }
+function toggleSide() { $('#frame').classList.toggle('narrow'); }
+function dock(show) { $('#dock').style.display = show ? '' : 'none'; $('#dockMin').style.display = show ? 'none' : 'block'; }
+document.addEventListener('pointerdown', (e) => { if (!e.target.closest('#osd, #bubble, .dpet')) closeFloat(); });
+document.addEventListener('keydown', (e) => {
+  const k = e.key.toLowerCase();
+  if ((e.ctrlKey || e.metaKey) && k === 'k') { e.preventDefault(); openMain(); openPalette(); }
+  else if ((e.ctrlKey || e.metaKey) && k === 'b') { e.preventDefault(); toggleSide(); }
+  else if (e.key === 'Escape') { closeAll(); closeFloat(); }
+});
+addEventListener('resize', renderPets);
+renderAll();
+dock(innerWidth >= 1700);
+// 评审用：#页面 或 #页面,dark 或 #osd / #bubble 直达
+{ const [pg, th] = location.hash.slice(1).split(','); if (th === 'dark') toggleTheme();
+  const m = { chat: () => goPet('chat'), ability: () => goPet('ability'), motion: () => goPet('motion'), studio: () => openScope('studio'), code: () => { lookTab = 'code'; askPetEdit(); goPet('look'); }, choice: () => { closeMain(); openChoice(PETS[0]); }, look: () => goPet('look'), presets: () => goSet('presets'), kb: () => goLib('kb'), skill: () => goLib('skill'), tool: () => goLib('tool'), diag: () => openScope('diag'),
+    osd: () => { closeMain(); const r = $('.dpet').getBoundingClientRect(); openOsd(PETS[0], r.left - 220, r.top - 330); setTimeout(() => { const b = [...document.querySelectorAll('#osd .mi')][1]; b.dispatchEvent(new Event('mouseenter')); const s = [...document.querySelectorAll('#osd .menu[data-level="1"] .mi')][1]; s && s.dispatchEvent(new Event('mouseenter')); }, 300); },
+    bubble: () => { closeMain(); openBubble(PETS[0]); } };
+  m[pg] && m[pg](); }
+</script>
+</body>
+</html>

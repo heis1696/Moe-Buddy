@@ -42,6 +42,16 @@ try {
       await fs.access(path.join(data, 'buddies.v1'));
       await assert.rejects(fs.access(path.join(defaultRoot, 'MoeBuddy', 'daily')), { code: 'ENOENT' });
       if (run === 1) {
+        // v2 信息架构：五作用域入口在便携包里全部可达，十五页容器齐全。
+        assert.equal(await cdp.evaluate(`document.querySelectorAll('[data-page-view]').length`), 15);
+        for (const scope of ['library', 'studio', 'settings', 'diag']) {
+          await cdp.clickElement(`document.querySelector('.rail [data-scope="${scope}"]')`);
+          await cdp.waitFor(
+            `['kb', 'studio', 'presets', 'diagnostics'].indexOf(document.querySelector('[data-page][aria-current="page"]')?.dataset.page) >= 0`,
+            8000, `portable scope ${scope}`);
+        }
+        await cdp.clickElement(`document.querySelector('.rail-pet:not([disabled])')`);
+        await cdp.waitFor(`document.querySelector('[data-page][aria-current="page"]')?.dataset.page === 'chat'`, 8000, 'back to chat');
         const draft = 'synthetic portable exit draft';
         await cdp.typeInto('#chat-input', draft);
         await cdp.clickElement(exitButton);
