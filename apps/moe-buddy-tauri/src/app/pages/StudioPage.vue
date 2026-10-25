@@ -20,15 +20,11 @@ const emit = defineEmits<{
     aria-labelledby="page-studio-title"
     :hidden="activePage !== 'studio'"
   >
-    <header class="page-heading">
-      <div>
-        <h1 id="page-studio-title">动画工作台</h1>
-        <p>在这里编排动作图：只编辑草稿，不改在途播放。</p>
-      </div>
-    </header>
+    <!-- 工作台照预览无页头；保留 sr-only 标题供切页聚焦与读屏播报。 -->
+    <h1 id="page-studio-title" class="sr-only">动画工作台</h1>
     <div class="page-content">
       <EmptyState title="尚未开放">
-        <p>动作图画布编辑需要 A3 阶段获批后开放；本阶段只提供入口与说明，不放置示例节点。</p>
+        <p>动作图画布编辑将在后续版本获批后开放；当前只提供入口与说明，不放置示例节点。</p>
         <p>素材的动作选择与播放控制暂在「外观与主题」页。</p>
         <div class="empty-actions">
           <BaseButton variant="quiet" @click="emit('navigate', 'appearance')">

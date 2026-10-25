@@ -60,11 +60,11 @@ export function useSessionChat(link: MainViewLink): void {
   /** 生命周期动作的共同前置；在途发送或关闭确认期间明确拒绝，由界面说明原因。 */
   const sessionActionBlockReason = computed<string | null>(() => {
     if (link.connectionState.value !== 'ready' || link.snapshot.value === null) {
-      return '尚未连接桌面宿主。';
+      return '尚未连接桌面应用。';
     }
     if (link.revoked.value) return '授权已撤回，没有可用的会话目录。';
     if (!link.sessionCatalogAvailable.value) {
-      return '桌面宿主尚未提供会话目录与目录修订，无法安全新建、切换或归档会话。';
+      return '应用尚未提供会话目录与目录状态，无法安全新建、切换或归档会话。';
     }
     if (link.closeConfirmation.value || managementExitConfirmation.value !== null) {
       return '关闭/退出确认处理中，暂不能变更会话。';
@@ -73,7 +73,7 @@ export function useSessionChat(link: MainViewLink): void {
     if (link.busy.value) return '当前有未完成的操作，暂不能变更会话。';
     if (link.panelBusy.value) return '管理面板操作尚未确认，暂不能变更会话。';
     if (link.sessionSendingInFlight.value) {
-      return '当前会话仍有在途发送，宿主未确认结束，暂不能变更会话。';
+      return '当前会话仍有在途发送，尚未确认结束，暂不能变更会话。';
     }
     return null;
   });
@@ -109,7 +109,7 @@ export function useSessionChat(link: MainViewLink): void {
     const base = switchSessionBlockReason.value;
     if (base !== null) return base;
     const active = activeSessionOfCurrent();
-    if (active === null) return '宿主未签发当前会话，无法归档。';
+    if (active === null) return '尚未确认当前会话，无法归档。';
     if (active.archived) return '当前会话已归档。';
     return null;
   });
@@ -117,13 +117,13 @@ export function useSessionChat(link: MainViewLink): void {
   const sendBlockade = computed(() => {
     if (link.revoked.value || link.snapshot.value === null) return null;
     if (!link.hasActiveBuddyContext.value) {
-      return '宿主未签发可用的伙伴身份；空哨兵不能作为发送的业务上下文。';
+      return '尚无可用的伙伴身份，暂不能发送。';
     }
     if (link.activeSessionArchived.value) {
-      return '当前会话已归档，只能只读查看；不能发送或继续编辑草稿，本阶段不提供解归档。';
+      return '当前会话已归档，只能只读查看；不能发送或继续编辑草稿，暂不支持解除归档。';
     }
     if (link.sessionStatusUnknown.value) {
-      return '会话目录中的当前会话状态为未知/在途，宿主未确认可发送；请先重新读取状态。';
+      return '会话目录中的当前会话状态为未知/在途，尚未确认可发送；请先重新读取状态。';
     }
     if (chatStatus.value === 'unknown') {
       if (link.commandLock.source === 'ipc_reply_lost') {
@@ -132,10 +132,10 @@ export function useSessionChat(link: MainViewLink): void {
       return '业务结果未知，发送保持锁定；普通状态重读不能解除未知，请勿重复发送。';
     }
     if (chatStatus.value === 'sending') {
-      return '消息仍在发送中，等待桌面宿主确认后才能再次发送。';
+      return '消息仍在发送中，等待发送确认后才能再次发送。';
     }
     if (!sendAllowed.value) {
-      return `当前聊天状态“${statusText(chatStatus.value)}”不可发送，请先确认宿主状态。`;
+      return `当前聊天状态“${statusText(chatStatus.value)}”不可发送，请先确认当前状态。`;
     }
     return null;
   });
@@ -175,24 +175,24 @@ export function useSessionChat(link: MainViewLink): void {
     if (catalog === null) return null;
     if (operation === 'new_session') {
       if (catalog.activeSessionId === null) {
-        return '桌面宿主未签发新的会话目录项，未确认本次新建。';
+        return '应用未返回新的会话目录项，未确认本次新建。';
       }
       if (catalog.activeSessionId === previousSessionId) {
-        return '桌面宿主未切换到新会话，未确认本次新建。';
+        return '应用未切换到新会话，未确认本次新建。';
       }
       return null;
     }
     if (operation === 'switch_session') {
       return catalog.activeSessionId === targetId
         ? null
-        : '桌面宿主未切换到所选会话，请重新读取状态后再操作。';
+        : '应用未切换到所选会话，请重新读取状态后再操作。';
     }
     if (catalog.activeSessionId !== previousSessionId) {
       return '归档后当前会话已变化，请重新读取状态。';
     }
     const target = catalog.sessions.find((session) => session.id === targetId);
     if (target === undefined || !target.archived) {
-      return '桌面宿主未确认当前会话已归档，请重新读取状态。';
+      return '应用未确认当前会话已归档，请重新读取状态。';
     }
     return null;
   }
@@ -206,7 +206,7 @@ export function useSessionChat(link: MainViewLink): void {
     link.clearError();
     try {
       if (!(await link.flushLatestDraft(link.draft.value))) {
-        if (!link.disposed) link.setError('草稿尚未同步到桌面宿主，本次发送已取消。', null);
+        if (!link.disposed) link.setError('草稿尚未同步，本次发送已取消。', null);
         return;
       }
       if (link.disposed) return;
@@ -236,7 +236,7 @@ export function useSessionChat(link: MainViewLink): void {
       }
       if (link.sessionResponseIsStale(response, expectation)) {
         // 同 ID 但目录修订较旧的回包不能回写当前目录或草稿；请求本身不重发。
-        link.setError('收到较旧会话目录修订的发送回包，未回填当前会话；请重新读取状态确认结果。', null);
+        link.setError('收到较旧的会话目录回包，未回填当前会话；请重新读取状态确认结果。', null);
         return;
       }
       link.applyResponse(
@@ -302,7 +302,7 @@ export function useSessionChat(link: MainViewLink): void {
       const synced = await link.flushLatestDraft(link.draft.value);
       if (link.disposed) return;
       if (!synced) {
-        link.setError('草稿尚未同步到桌面宿主，本次会话操作已取消；草稿已保留。', null);
+        link.setError('草稿尚未同步，本次会话操作已取消；草稿已保留。', null);
         return;
       }
     }
@@ -471,11 +471,11 @@ export function useSessionChat(link: MainViewLink): void {
     link.clearError();
     try {
       if (!(await link.managementDraftSync.flush())) {
-        if (!link.disposed) link.setError('管理编辑状态尚未同步到桌面宿主，本次关闭已取消。', null);
+        if (!link.disposed) link.setError('管理编辑状态尚未同步，本次关闭已取消。', null);
         return;
       }
       if (!(await link.flushLatestDraft(link.draft.value))) {
-        if (!link.disposed) link.setError('草稿尚未同步到桌面宿主，本次关闭操作已取消。', null);
+        if (!link.disposed) link.setError('草稿尚未同步，本次关闭操作已取消。', null);
         return;
       }
       if (link.disposed) return;
@@ -504,7 +504,12 @@ export function useSessionChat(link: MainViewLink): void {
     if (link.busy.value) return;
     const capturedBuddy = buddyExpectationOf(link.snapshots.current);
     // 关闭确认绑定发起时的伙伴：切换后旧确认不得作用于新伙伴。
-    if (closeDialogBuddyId.value !== capturedBuddy.expectedBuddyId) {
+    // null 只表示「尚未绑定」：撤权是永久终态，撤权清场在每次快照应用的收口
+    // 都会清掉绑定，且晚于同一次应用里的补绑；之后不再有应用把它补回来。
+    // 若把 null 当成伙伴已变化，撤权期间的关闭/退出确认连取消都进不去。
+    if (closeDialogBuddyId.value === null) {
+      closeDialogBuddyId.value = capturedBuddy.expectedBuddyId;
+    } else if (closeDialogBuddyId.value !== capturedBuddy.expectedBuddyId) {
       link.setError('关闭确认所属伙伴已变化，本次确认未执行；请重新读取状态。', null);
       return;
     }
@@ -548,7 +553,7 @@ export function useSessionChat(link: MainViewLink): void {
     link.clearError();
     try {
       if (!(await link.managementDraftSync.flush()) || link.managementDraftSync.version !== exit.version) {
-        link.setError('管理编辑已变化或尚未同步，请等待宿主确认后再处理退出。', null);
+        link.setError('管理编辑已变化或尚未同步，请等待确认结束后再处理退出。', null);
         return;
       }
       const command = discard

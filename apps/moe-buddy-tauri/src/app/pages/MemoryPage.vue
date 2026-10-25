@@ -110,8 +110,8 @@ function buddyName(buddy: BuddyView): string {
   >
     <header class="page-heading">
       <div>
-        <h1 id="page-memory-title">记住那些小事</h1>
-        <p>属于 {{ activeBuddy ? buddyName(activeBuddy) : '当前伙伴' }} 的私密记忆，由你查看与整理。</p>
+        <h1 id="page-memory-title">记住的小事</h1>
+        <p>只属于{{ activeBuddy ? buddyName(activeBuddy) : '当前伙伴' }}的私密记忆。共享资料请放进资源库的知识库。</p>
       </div>
       <div class="heading-actions">
         <BaseButton
@@ -141,6 +141,7 @@ function buddyName(buddy: BuddyView): string {
             <BaseField class="grow" label="检索">
               <input
                 v-model="memoryQuery"
+                class="input"
                 type="search"
                 :disabled="!panelActionsAllowed || panelBusy"
                 @input="noteManagementInteraction"
@@ -210,6 +211,7 @@ function buddyName(buddy: BuddyView): string {
                 <BaseField label="编辑记忆">
                   <textarea
                     v-model="memoryDraft"
+                    class="input"
                     rows="3"
                     :disabled="!canMutate"
                     @input="noteManagementInteraction"
@@ -226,38 +228,41 @@ function buddyName(buddy: BuddyView): string {
               </div>
             </div>
 
-            <div class="remember-form">
-              <h3>一件想记住的事</h3>
-              <BaseField class="grow" label="新增私密记忆">
-                <textarea
-                  v-model="rememberDraft"
-                  rows="5"
-                  :disabled="!panelActionsAllowed || panelBusy || commandUnconfirmed"
-                  @input="noteManagementInteraction"
-                />
-              </BaseField>
-              <BaseButton
-                variant="primary"
-                :disabled="!canMutate || rememberDraft.trim().length === 0"
-                @click="rememberMemory"
-              >
-                <template #icon>
-                  <svg class="icon" aria-hidden="true"><use href="#mb-icon-plus" /></svg>
-                </template>
-                记住
-              </BaseButton>
-              <NoteText>
-                <template #icon>
-                  <svg class="icon" aria-hidden="true"><use href="#mb-icon-lock" /></svg>
-                </template>
-                仅属于当前伙伴的私密记忆；不会自动共享给其他伙伴或服务。
-              </NoteText>
+            <div class="card remember-form">
+              <div class="card-h"><h3>一件想记住的事</h3></div>
+              <div class="card-b form-grid">
+                <BaseField class="grow" label="新增私密记忆">
+                  <textarea
+                    v-model="rememberDraft"
+                    class="input"
+                    rows="5"
+                    :disabled="!panelActionsAllowed || panelBusy || commandUnconfirmed"
+                    @input="noteManagementInteraction"
+                  />
+                </BaseField>
+                <BaseButton
+                  variant="primary"
+                  :disabled="!canMutate || rememberDraft.trim().length === 0"
+                  @click="rememberMemory"
+                >
+                  <template #icon>
+                    <svg class="icon" aria-hidden="true"><use href="#mb-icon-plus" /></svg>
+                  </template>
+                  记住
+                </BaseButton>
+                <NoteText>
+                  <template #icon>
+                    <svg class="icon" aria-hidden="true"><use href="#mb-icon-lock" /></svg>
+                  </template>
+                  仅属于当前伙伴的私密记忆；不会自动共享给其他伙伴或服务。
+                </NoteText>
+              </div>
             </div>
           </div>
         </div>
       </section>
       <p v-else class="muted panel-closed-hint">
-        记忆面板尚未打开；从侧栏重新进入「记忆」即可恢复。
+        记忆面板未打开；从侧栏重新进入「记忆」即可恢复。
       </p>
     </div>
   </section>

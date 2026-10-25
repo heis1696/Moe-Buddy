@@ -4,6 +4,10 @@
 
 Tauri 桌面已完成 D→A→B→C：模型配置与聊天、持续会话、稳定伙伴档案、PNG/GIF 素材播放，以及私密记忆管理、诊断与本地恢复。API Key 和发送许可不落盘；当前验收使用合成回环和隔离存档，真实模型服务尚未验收。详情见 [桌面说明](apps/moe-buddy-tauri/README.md) 与 [现行计划](docs/AGENT-MEMORY-PLAN.md)。
 
+## 本地界面测试
+
+在仓库根目录双击 **启动界面测试.bat**：首次会依次构建界面和桌面程序（需要 Node.js 与 Rust），之后直接启动。改过前端代码后运行 `启动界面测试.bat --build` 重新构建。测试存档与 WebView2 缓存在忽略的 `target/manual-test`，不读写日常存档；退出用左侧栏底部「退出应用」或托盘。
+
 ## Windows 测试版
 
 完整解压便携 ZIP，双击 **Moe Buddy.exe**。无需 Rust 或 Node；需要 Windows x64 和 Microsoft Edge WebView2 Runtime。主窗右上角 **退出应用** 会关闭整个程序，有未保存内容时先确认。窗口 X 仍是关闭聊天/隐藏到后台。
@@ -25,7 +29,7 @@ powershell -NoProfile -File scripts/package-windows.ps1
 | `apps/moe-buddy-tauri/` | 当前产品入口；src 为 Vue 界面，src-tauri 为 Rust 宿主，tests 为界面与真窗验证 |
 | `apps/moe-buddy-desktop/` | 保留的 Windows 原生验证宿主，界面停止扩展 |
 | `crates/` | 记忆、流程、Agent、UI、聊天应用与共享桌面适配，各模块职责见 AGENTS |
-| `docs/` | 四份现行专题文档；archive 仅作历史溯源 |
+| `docs/` | 四份现行专题文档与前端美学手册；archive 仅作历史溯源 |
 | `scripts/` | 仓库文档检查、构建打包及审查辅助脚本 |
 | `target/` | 忽略的编译缓存、临时合成数据及验收证据；不能整体清理来代替存档治理 |
 | `releases/` | 忽略的本机测试包输出，不入源码提交 |
@@ -52,6 +56,7 @@ powershell -NoProfile -File scripts/package-windows.ps1
 | 记忆治理、上下文及 DSH 参考 | [记忆系统](docs/MEMORY.md) |
 | 预设、Agent、流程执行、暂存/回收、文件格式和 Hooks | [网关契约](docs/GATEWAY.md) |
 | 修复、架构待整理项和验收证据 | [审核与验收](docs/REVIEW.md) |
+| 前端视觉、组件语汇与文案取向 | [美学手册](docs/AESTHETICS.md) |
 
 公开 API 与示例：[workflow-core](crates/moe-workflow-core/README.md)、[memory-search](crates/moe-memory-search/README.md)、[memory-core](crates/moe-memory-core/README.md)、[memory-local](crates/moe-memory-local/README.md)、[agent-runtime](crates/moe-agent-runtime/README.md)、[cli-hooks](crates/moe-cli-hooks/README.md)、[ui-core](crates/moe-ui-core/README.md)。raw-local 公开 API 见生成的 Rustdoc；旧项目原始材料见 [只读归档](docs/archive/pet-assistant/README.md)，不是现行实现说明。
 

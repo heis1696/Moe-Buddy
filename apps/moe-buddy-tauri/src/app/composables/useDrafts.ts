@@ -61,7 +61,7 @@ export function useDrafts(link: MainViewLink): void {
         return;
       }
       if (link.sessionResponseIsStale(response, link.draftTarget)) {
-        link.setError('收到较旧会话目录修订的草稿回包，已忽略回填；当前草稿保留。', null);
+        link.setError('收到较旧的会话目录回包，已忽略回填；当前草稿保留。', null);
         return;
       }
       link.applyResponse(response, 'draft');

@@ -342,7 +342,7 @@ link.canMutate = canMutate;
  */
 const materialContext = computed(() => buddyExpectationOf(snapshot.value));
 const materialBlockReason = computed<string | null>(() => {
-  if (connectionState.value !== 'ready' || snapshot.value === null) return '尚未连接桌面宿主。';
+  if (connectionState.value !== 'ready' || snapshot.value === null) return '尚未连接桌面应用。';
   if (revoked.value) return '授权已撤回，没有可用的伙伴上下文。';
   if (!hasActiveBuddyContext.value) return '需要当前伙伴上下文后才能选择素材。';
   if (closeConfirmation.value || managementExitConfirmation.value !== null) {
@@ -404,7 +404,7 @@ const activeBuddyTheme = computed<BuddyTheme | null>(() => {
 /** 只把 --h/--cm 注入主窗根节点；其他窗口与全局 :root 不被触碰。 */
 const themeVars = computed(() => (activeBuddyTheme.value === null ? {} : themeCssVars(activeBuddyTheme.value)));
 const themeBlockReason = computed<string | null>(() => {
-  if (connectionState.value !== 'ready' || snapshot.value === null) return '尚未连接桌面宿主。';
+  if (connectionState.value !== 'ready' || snapshot.value === null) return '尚未连接桌面应用。';
   if (revoked.value) return '授权已撤回，主题编辑不可用。';
   if (activeBuddy.value === null) return '需要当前伙伴后才能调整主题。';
   return null;
@@ -441,7 +441,7 @@ const paletteCommands = computed<PaletteCommand[]>(() => {
 
 function scopeLabelOf(scope: ScopeId): string {
   return {
-    pet: `当前伙伴 · ${activeBuddy.value?.label ?? '未签发'}`,
+    pet: `当前伙伴 · ${activeBuddy.value?.label ?? '待新建'}`,
     library: '资源库',
     settings: '设置',
     studio: '工作台',
@@ -911,7 +911,7 @@ async function initialize(): Promise<void> {
       link.commandLock.finishRefresh(false, false);
       syncCommandUnconfirmed();
       connectionState.value = 'failed';
-      fatalMessage.value = '桌面宿主未返回初始聊天状态。';
+      fatalMessage.value = '桌面应用未返回初始聊天状态。';
       return;
     }
     // 屏障读取还必须不旧于当前已应用的状态，避免旧缓存响应解除未知命令锁。
@@ -967,7 +967,7 @@ const globalBanners = computed(() => {
   if (hostNotice.value) {
     items.push({
       id: 'host-notice', tone: 'info', icon: 'info', role: 'status',
-      text: `宿主提示：${hostNotice.value}`,
+      text: `应用提示：${hostNotice.value}`,
       actionLabel: '重新读取状态', action: () => void initialize(),
     });
   }
@@ -988,7 +988,7 @@ const globalBanners = computed(() => {
   if (commandUnconfirmed.value) {
     items.push({
       id: 'unknown', tone: 'danger', icon: 'shield', role: 'status',
-      text: '桌面宿主未确认最近一次操作的结果，发送、模型配置与记忆编辑已锁定；请重新读取状态后再操作。',
+      text: '桌面应用未确认最近一次操作的结果，发送、模型配置与记忆编辑已锁定；请重新读取状态后再操作。',
       actionLabel: '重新读取状态', action: () => void initialize(),
     });
   }
@@ -1208,12 +1208,12 @@ onBeforeUnmount(() => {
       />
 
       <div v-if="connectionState === 'loading'" class="center-state">
-        <p>正在连接桌面宿主…</p>
+        <p>正在连接桌面应用…</p>
         <p class="muted">初始化聊天状态与事件监听。</p>
       </div>
 
       <div v-else-if="connectionState === 'failed'" class="center-state">
-        <p class="center-title">无法连接桌面宿主</p>
+        <p class="center-title">无法连接桌面应用</p>
         <p class="muted">{{ fatalMessage }}</p>
         <BaseButton variant="primary" @click="initialize">重试连接</BaseButton>
       </div>
@@ -1251,6 +1251,7 @@ onBeforeUnmount(() => {
           :external-transmission-allowed="externalTransmissionAllowed"
           :new-session-block-reason="newSessionBlockReason"
           :session-catalog-available="sessionCatalogAvailable"
+          :buddy-name="activeBuddy?.label ?? null"
           @navigate="requestPage"
           @send="send"
           @draft-input="onDraftInput"
@@ -1436,7 +1437,7 @@ onBeforeUnmount(() => {
 
         <div v-if="archiveArmed" class="inline-confirm" role="alertdialog" aria-label="归档会话确认">
           <p>
-            归档后仍可显式选择查看，但不能发送或继续编辑草稿；不会回收原文或删除会话，本阶段不提供解归档。
+            归档后仍可显式选择查看，但不能发送或继续编辑草稿；不会回收原文或删除会话，解归档暂未提供。
           </p>
           <div class="inline-confirm-actions">
             <BaseButton variant="quiet" :disabled="busy" @click="archiveArmed = false">取消</BaseButton>
@@ -1528,6 +1529,7 @@ onBeforeUnmount(() => {
             <BaseField label="伙伴名称">
               <input
                 v-model="buddyForm.label"
+                class="input"
                 type="text"
                 :disabled="!canMutate"
                 placeholder="最多 24 个 Unicode 字符"
@@ -1537,6 +1539,7 @@ onBeforeUnmount(() => {
             <BaseField label="伙伴人设">
               <textarea
                 v-model="buddyForm.persona"
+                class="input"
                 rows="3"
                 :disabled="!canMutate"
                 placeholder="不继承任何旧伙伴的私密经历"

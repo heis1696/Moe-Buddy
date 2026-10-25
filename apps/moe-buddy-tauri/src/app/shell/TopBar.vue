@@ -52,7 +52,7 @@ const emit = defineEmits<{
     </div>
     <div class="topbar-spacer" aria-hidden="true"></div>
     <div class="chat-meta">
-      <span v-if="busy || panelBusy" class="pending-pill">等待桌面宿主确认…</span>
+      <span v-if="busy || panelBusy" class="pending-pill">等待应用确认…</span>
       <button
         v-if="activeScope === 'pet'"
         type="button"
@@ -84,7 +84,7 @@ const emit = defineEmits<{
         type="button"
         class="icon-btn"
         aria-label="隐藏主窗"
-        title="隐藏主窗；宿主确认后才改变窗口可见性"
+        title="隐藏主窗；应用确认后才改变窗口可见性"
         :disabled="busy || connectionState !== 'ready'"
         @click="emit('hideChat')"
       >

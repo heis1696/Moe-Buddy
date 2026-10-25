@@ -90,7 +90,7 @@ export function buildMenuTree(
   const businessLocked = disconnected || revoked || busy;
   // 统一锁定的文字说明；颜色不作唯一状态，灰显项必须带原因。
   const lockReason = disconnected
-    ? '尚未连接桌面宿主'
+    ? '尚未连接桌面应用'
     : revoked
       ? REVOKE_HINT
       : '关闭确认处理中';

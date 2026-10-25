@@ -29,28 +29,29 @@ export type PageId =
 export interface PageMeta {
   /** 页面显示名（顶栏标题、离开确认文案）。 */
   name: string;
-  /** 页面主标题（h1，兼作焦点目标）。 */
+  /** 页面主标题（h1，逐字对齐 v2 预览；兼作焦点目标与单测基准）。 */
   title: string;
   /** 侧栏导航文案。 */
   nav: string;
 }
 
+/** title 逐字对齐 design/ui-refactor-preview-v2.html 各页主标题（h1）。 */
 export const PAGES: Readonly<Record<PageId, PageMeta>> = {
   chat: { name: '对话', title: '对话', nav: '对话' },
-  memory: { name: '记忆', title: '记住那些小事', nav: '记忆' },
-  appearance: { name: '外观与主题', title: '换一种可爱', nav: '外观与主题' },
-  motion: { name: '动作', title: '动作与状态绑定', nav: '动作' },
-  ability: { name: '能力', title: '能力与挂载', nav: '能力' },
-  profile: { name: '档案', title: '伙伴档案', nav: '档案' },
-  kb: { name: '知识库', title: '共享知识库', nav: '知识库' },
-  skill: { name: 'Skill', title: 'Skill 库', nav: 'Skill' },
+  memory: { name: '记忆', title: '记住的小事', nav: '记忆' },
+  appearance: { name: '外观与主题', title: '外观与主题', nav: '外观与主题' },
+  motion: { name: '动作', title: '动作', nav: '动作' },
+  ability: { name: '能力', title: '能力', nav: '能力' },
+  profile: { name: '档案', title: '档案', nav: '档案' },
+  kb: { name: '知识库', title: '知识库', nav: '知识库' },
+  skill: { name: 'Skill', title: 'Skill', nav: 'Skill' },
   tool: { name: '工具', title: '工具', nav: '工具' },
   presets: { name: 'API 预设', title: 'API 预设', nav: 'API 预设' },
   general: { name: '通用', title: '通用', nav: '通用' },
   privacy: { name: '隐私与授权', title: '隐私与授权', nav: '隐私与授权' },
   hotkeys: { name: '快捷键', title: '快捷键', nav: '快捷键' },
   studio: { name: '动画工作台', title: '动画工作台', nav: '动画工作台' },
-  diagnostics: { name: '运行诊断', title: '看看运行情况', nav: '运行诊断' },
+  diagnostics: { name: '运行诊断', title: '运行诊断', nav: '运行诊断' },
 };
 
 /** 页面与既有业务面板的唯一对应；纯呈现页为 null。 */

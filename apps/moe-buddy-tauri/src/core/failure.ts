@@ -103,36 +103,36 @@ export function commandDefinitelyNotExecuted(error: PrototypeError): boolean {
 function errorDetail(error: PrototypeError): string {
   const message = error.message.trim();
   const code = error.code.trim().length > 0 ? error.code.trim() : '未知';
-  return message.length > 0 ? `${message}（${code}）` : `桌面宿主返回错误（${code}）`;
+  return message.length > 0 ? `${message}（${code}）` : `桌面应用返回错误（${code}）`;
 }
 
 export function describeHostFailure(operation: Operation, error: PrototypeError): string {
   const label = OPERATION_LABELS[operation];
   const detail = errorDetail(error);
   if (error.disposition === 'not_executed') {
-    return `桌面宿主未执行本次${label}：${detail}`;
+    return `桌面应用未执行本次${label}：${detail}`;
   }
   if (error.disposition === 'settled') {
-    return `桌面宿主已确认本次${label}处理：${detail}`;
+    return `桌面应用已确认本次${label}处理：${detail}`;
   }
   if (SIDE_EFFECT_OPERATIONS.has(operation)) {
-    return `桌面宿主未确认本次${label}结果：${detail}。请先确认当前状态，不要重复操作。`;
+    return `桌面应用未确认本次${label}结果：${detail}。请先确认当前状态，不要重复操作。`;
   }
   if (operation === 'draft') {
-    return `草稿未同步到桌面宿主：${detail}。本次操作已取消。`;
+    return `草稿未同步到桌面应用：${detail}。本次操作已取消。`;
   }
-  return `桌面宿主返回错误：${detail}`;
+  return `桌面应用返回错误：${detail}`;
 }
 
 export function describeThrownFailure(operation: Operation, error: unknown): string {
   const label = OPERATION_LABELS[operation];
   if (error instanceof PrototypeBoundaryError) {
-    return `桌面宿主未能完成${label}：${error.message}（${error.code}）`;
+    return `桌面应用未能完成${label}：${error.message}（${error.code}）`;
   }
   if (SIDE_EFFECT_OPERATIONS.has(operation)) {
-    return `桌面宿主未能完成${label}，结果未确认；请先确认当前状态，不要重复操作。`;
+    return `桌面应用未能完成${label}，结果未确认；请先确认当前状态，不要重复操作。`;
   }
-  return `桌面宿主未能完成${label}。`;
+  return `桌面应用未能完成${label}。`;
 }
 
 /** 固定安全错误（如监听解除失败）的统一展示格式。 */
@@ -141,5 +141,5 @@ export function formatSafeError(error: PrototypeError): string {
   const code = error.code.trim();
   if (message.length > 0 && code.length > 0) return `${message}（${code}）`;
   if (message.length > 0) return message;
-  return `桌面宿主返回固定错误（${code.length > 0 ? code : '未知'}）`;
+  return `桌面应用返回固定错误（${code.length > 0 ? code : '未知'}）`;
 }

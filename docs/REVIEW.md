@@ -1,10 +1,96 @@
 # 审核与验收
 
-## 前端 v2 重构 V2-5 收尾与验收（2026-10-25，队长自验，待领队终审）
+## 前端 v2 整改 V2-R（2026-10-26，队长自验并裁定：通过，三项未验）
+
+**范围**：按下节终审整改单施工，改动全部在工作区、未提交；暂停范围不变，未新增依赖；开场选项未做（预览中没有，待用户另定）。
+
+**代码整改**：
+- P1 撤权迟到回包：`src/app/BubbleView.vue`、`src/app/MenuView.vue` 的刷新回包和事件都走 `applySnapshot`/`applyMenuSnapshot` 这一个入口，带请求序号、撤权代际和永久撤权锁存；快照按修订单调排序（刷新回包只收严格更新的修订，事件收同修订），素材按 `(resourceGeneration, playbackGeneration)` 排序；菜单撤权时清空素材缓存。回归在 `tests/bubbleRevoke.test.cjs`、`tests/menuView.test.cjs`，覆盖四类场景：撤权后注入旧回包、撤权后再次刷新、新事件不被旧回包覆盖、paused 素材事件不被旧 playing 回包覆盖。
+- P2-1：`prototype.rs` 气泡发送测试改为修订严格相等，另加「关闭后直接 send」用例；`open_bubble` 的 `PrepareChatPanel` 补齐五项不变式（会话不变、修订不变、主窗隐藏、确认挂起时拒绝、撤权后拒绝）。补测时发现原实现在确认挂起和撤权两种状态下都返回成功，已修实现。
+- P2-2：排队测试改为在 worker 执行边界阻塞首项，走 menu play 和主窗素材命令两条实际路径，断言第二项在首项释放前没有开始。
+- P2-3：`tests/ui-navigation-smoke.mjs` 迁到能力页表单（`select.input`、consent 开关），改走正式跨作用域导航。
+- P3：`tests/native-smoke.mjs` 删除 `|| true`，改为断言「单击前后主窗可见性不变」（核实单击不会抬起主窗）；补回 Key 状态文案断言；consent 改用 `button[role=switch]`/`aria-checked`。
+- 跨窗主题（裁定 1）：
+  - 上报：`prototype_theme({theme:{hue,chroma,mode}})` 只接受 main，三字段白名单加范围校验。
+  - 转发：宿主用 `emit_to` 定向转发 `prototype://theme` 给 pet/bubble/menu，不落盘。
+  - 撤权：撤权与上报在同一把锁内串行，撤权后拒绝自定义主题，并下发默认值 150/1/light。
+  - 增量 `prototype_theme_state`：只读、四窗白名单、只存内存，供晚装载的浮窗补拉（有界重试）。原因是冒烟实测到菜单窗会漏收启动期主题。**此项超出裁定 1 的原文，请领队确认。**
+  - 宠物本体：`catFrame.ts` 接 `--pet-body/--pet-line`，alpha 逐像素不变，收到主题事件即重绘。
+- 令牌（裁定 2）：`--on-accent` 接主按钮文字；`--r-*` 删除，统一用 `base.css` 的 `--radius-*`；`--pet-*` 已接入。
+- 裁定 4：缺省主题保留 FNV 色相，浓淡派生在 0.6–0.89；`tests/themeContrast.test.cjs` 遍历全部 360 个色相 × 三档浓淡，最差读数：浅色正文 14.81、按钮 4.92，深色正文 14.56、按钮 7.58，均 ≥ 4.5。
+- 视觉整改单 1–6：
+  - 表单：`.input`/`.field`、`.consent` 开关、`.mini-switch`、`.radio-card`，卡片平铺为 `.card-h/.card-b`，`BaseCard` 增头、体插槽。
+  - 文案：清掉 49 处以上内部术语，实例 ID 收进「实例详情」。
+  - 形象：插画头像，96px 对话空态；当前会话用 `aria-current`。
+  - 菜单：`svg.i` 图标、26px 头像；菜单和气泡窗口背景透明。
+  - 跨窗主题：见上。
+  - 标题：15 页 h1 与 `registry.ts` 一致（有单测）。
+- 冒烟排障中修掉两个真实缺陷：
+  - 撤权期间关闭确认死锁：`closeDialogBuddyId` 被撤权清场清成 null，确认和取消都被前端自己拒绝，实例无法退出。修复在 `useSessionChat.ts`，回归 `tests/revokeCloseDialog.test.cjs`。
+  - 主题补拉只拉一次：一次 IPC 抖动就让宠物窗永久停在默认主题。改为有界重试。
+
+**验证门**（队长侧合入后复跑，加队员侧真窗）：
+- 队长侧：`npm run typecheck` 通过，`npm test` **408/408**，`npm run build` 通过。Rust 全链门（fmt、clippy -D warnings、build、doc、check-docs）全过，`cargo test --workspace` **1430/0**，`git diff --check` 干净。Rust 门是在最后一批前端修复之前跑的，最后一批没有改 Rust。
+- 队员侧（真实 WebView2，先 `npm run build` 再 `cargo build`）：
+  - `smoke:native` **103/103**，12 个实例零强杀（`target/native-smoke/native-smoke-2026-10-25T18-20-10-108Z.json`）。
+  - `ui-navigation-smoke` **10/10**，跑了两轮。
+  - 在队员隔离副本中重新打包 `releases/Moe-Buddy-0.1.0-windows-x64-20261026-022513.zip`（产物在队员副本，未复制进集成工作区）（SHA-256 `ab775ad0e70db41d6b2f145dda38860b5f3bc7d5e7d53aaa71e17e9fc141c8a9`），解压到全新目录跑 portable-smoke，`passed: true`。
+- 队长侧有一轮 smoke:native 在 `floatups.bubble-send-while-main-hidden-stays-hidden` 报「bubble must reopen」，当时机器上有十余个外部 node 进程。队员侧此后两轮全量都未复现。静态核实 `open_bubble` 恒为显示加聚焦，该前置状态下不存在拒绝路径，因此判定为负载抖动，脚本和断言均未放宽。
+- 截图对照：两尺寸（960×720、1440×900）× 浅深色 × 17 个页面状态，真实应用、预览、并排图各 68 张，在 `target/v2-screens/v2r-2026-10-25T18-44-45-724Z/`（未入库），脚本 `scripts/v2r-screens.mjs`。DOM 断言覆盖 68 个页面状态、56 个可见控件，裸原生控件 0 个。文案审计单测零命中，豁免只有 `configure_model`、`select_preset` 两个线协议判别字面量。
+
+**差异说明**：各页差异都属于以下类别：合成数据对空态、暂停功能空态、已裁定差异（预设只读、档案人设只读、无「让伙伴改改」、伙伴派生色相）、插画头像，以及因文案门改写的两处副标题（诊断页、工具页，预览原文含「宿主」）。另有几处如实列出：记忆页、外观页、能力页多出真实功能入口；对话页没有加预览里「双击即可聊天」的横幅。
+
+**队长裁定**（用户 2026-10-26 授权队长全权负责前端，以下即为定稿）：
+1. 隐私页保持只读状态行，列入允许差异。预览中的开关没有后端能力支撑，做成可点开关会误导用户。
+2. 保留 `prototype_theme_state`。它只读、只存内存，四窗白名单；冒烟实测菜单窗会漏收启动期主题，这是跨窗主题一致性的必要补充。
+3. 两处副标题维持改写，文案门优先于逐字对齐预览。
+4. 对话页横幅不补。整改单六项未包含它，与开场选项一并等用户另定。
+5. 以下三项如实记为**未验**，不计入通过：多屏和混合 DPI、真实 IME 组字、菜单窗口在真实桌面上的透明效果（目前只有计算背景 `rgba(0,0,0,0)` 断言，缺桌面合成截图，待空闲机器补拍）。
+
+## 领队终审：前端 v2 重构 V2-0 至 V2-5（2026-10-25）
+
+**结论：退回整改（V2-R），功能与安全主体可保留，不作最终验收。** 守卫矩阵、快照收窄、主题校验与验证门均成立；但撤权后迟到回包可复活气泡/菜单状态（P1），两项不变式测试不足、一份导航冒烟未迁移（P2），且视觉还原与预览差距明显（用户反馈「有点 low」，领队确认）。下文整改单为下一阶段施工输入。
+
+**复跑证据**（领队在主工作区、空闲机器，先 `npm run build` 再 `cargo build`；日志在 `target/final-audit/`，未入库）：
+- `npm run typecheck` 通过；`npm test` **371/371**；`npm run build` 通过。
+- Rust 全链门：`cargo fmt --check`、`clippy -D warnings`、`build`、`doc`（RUSTDOCFLAGS=-D warnings）全过；`cargo test --workspace` **1422 通过 / 0 失败**。
+- `npm run smoke:native` **101/101**，12 实例全部正常退出、零强杀（`target/native-smoke/native-smoke-2026-10-25T11-53-16-868Z.json`），menu-play 抖动本轮未复现。
+- portable-smoke：解压既有 `releases/Moe-Buddy-0.1.0-windows-x64-20261025-184325.zip` 运行，`passed: true`（两次启动退出码 0、草稿取消/确认、重启同一伙伴）；本轮未重新打包。
+- `node tests/ui-navigation-smoke.mjs` **失败**：卡在 `tests/ui-navigation-smoke.mjs:269` 在伙伴侧栏查找 `presets`（v2 中已属设置作用域），见 P2-3；施工方四节均未列此脚本，属漏迁移而非回归。
+- 未验：多屏/混合 DPI、真实 IME 组字、OS 级拖动位移、菜单窗口在真实桌面上的透明度（截图显示整窗浅色底，见整改单 ④）。
+
+**代码审查**（审码判官只读审查＋领队复核关键行）：
+- P1 `src/app/BubbleView.vue:119`、`src/app/MenuView.vue:230`：`refreshSnapshot/refreshState` 只判 `disposed`，没有请求序号或撤权代际；撤权后先发出的快照请求迟到返回会覆盖已清空的视图（恢复消息、伙伴名，`revoked` 变回 false），菜单素材缓存同样未清。须给每次刷新编号、撤权时递增代际并拒收旧代际回包，补「撤权→注入旧回包」回归（气泡与菜单各一）。
+- P2-1 `src-tauri/src/prototype.rs:11649`：只断言草稿修订 `>=` 基线，且先由 `set_draft` 触发重建再 send，没有证明 send 自身重建、也没证明修订不变。改为：重建前后修订严格相等；另立一条「关闭后直接 send」用例；`open_bubble` 的 `PrepareChatPanel` 补同等不变式（会话不变、修订不变、主窗保持隐藏、确认挂起时拒绝、撤权后拒绝）。
+- P2-2 菜单 play 与主窗素材命令共用 worker 队列（`prototype.rs:11779` 附近），代码核实无误，但回归只顺序调用 handle；补一条并发提交、断言同一时刻仅一个在途的排队测试。
+- P2-3 `tests/ui-navigation-smoke.mjs:268-282`：仍按 v1 布局在伙伴侧栏找 presets/diagnostics、把只读预设页当编辑表单、279 行等待已删除的 `model` 页。迁到能力页原子表单与正式跨作用域导航，跑通后再记入验证门。
+- P3 `tests/native-smoke.mjs:5898` `=== false || true` 恒真，删掉 `|| true`（若单击确会抬起主窗则按缺陷处理）；2450 行由「所有伙伴修订」缩为「活动伙伴」、2464 行由「API Key 与发送许可」缩为「发送许可」，前者符合 V2-3 只返回活动伙伴字段的裁定，可接受；后者补回 Key 状态文案断言。
+- 核实无误：窗口标签一律取自 `tauri::WebviewWindow::label()`（`prototype.rs:4889/4950/5088`），矩阵 `prototype.rs:5667` 默认拒绝、参数与子命令绑定；`prototype_frame` 限 main/pet（`prototype.rs:5545`）；menu 无任何业务派发（含 `open_panel`/`select_preset`）；`show_main` 仅 chat/memory/ability（`prototype.rs:5657`）；两份 `capabilities/v2-2-*.json` 仅事件监听、无 `core:window`；快照与气泡回执在 Rust 返回前裁剪（`contract.rs:203`、`prototype.rs:11604-11610`）；气泡 send 在同一次 worker 调用内先重建聊天面板；`theme.ts:280-283` 解析前按 UTF-8 字节限 8 KiB，逐层白名单、拒未知字段、数值范围校验。
+- 测试断言迁移：`baseComponents`、`pageNavigation`、`protocol`、生命周期类测试与 portable-smoke 的改动逐条核对，属等价迁移或收紧，除 P3 所列外无削弱。
+
+**六项待裁定结论**：
+1. 跨窗主题：**批准定向 `prototype://theme` 事件**，负载仅 `hue`/`chroma`（另加 `mode: light|dark` 以修深浅色不同步，三字段白名单、范围校验与 `theme.ts` 一致），只接受 main 上报、宿主定向转发 pet/bubble/menu，不落盘、撤权时下发默认；纳入 V2-R。宠物本体配色接 `--pet-body/--pet-line`。
+2. `tokens.css` 六个未引用令牌（`--on-accent`、`--pet-body`、`--pet-line`、`--r-sm/md/lg`）：V2-R 中 `--on-accent` 接主按钮文字、`--pet-*` 接宠物配色、`--r-*` 与 `base.css` 的 `--radius-*` 二选一统一；整改后仍零引用的删除。
+3. `osd.header` 保持 name/preset/status/paused；mood/energy 待暂停阶段获批再加。
+4. 伙伴缺省色相保留 buddyId FNV 派生，浓淡限定在 0.6–0.9 中段，V2-R 须给出浅深两色下正文与按钮文字对比度 ≥ 4.5:1 的计算证据。
+5. portable-smoke 新增断言保留。
+6. `open_bubble` 的 `PrepareChatPanel` 前置批准，测试覆盖须与发送前置一致（见 P2-1）。
+另：V2-2 待过目项中 pet 的 `show_pet`/`hide_pet` 对齐为本地拒绝、气泡 Unknown 解锁条件、V2-4 的 v2Shell 守卫调整与 pet 拒绝文案正则对齐，均认可。
+
+**视觉整改单（V2-R，以 `design/ui-refactor-preview-v2.html` 为准）**：
+1. 表单与卡片：所有 `input`/`select`/`textarea` 套预览 `.input`（34px、圆角、底色、聚焦 `accent-soft` 光环）与 `.field label`＋`.help`；`base.css:63-66` 补 `input, select` 字体继承；外传许可改 `.consent`＋`button[role=switch][aria-checked]`，开启呈 `.consent.on`；清除 Key 用 `.mini-switch`；外观页配色用 `.radio-card`、滑条 `accent-color`、主题代码 `textarea.input.code`；`.panel-shell > .panel-block > .panel-form` 三层框改平铺 `.card`＋`.card-h`/`.card-b`，`BaseCard` 增头/体插槽；绑定预设改 `select.input`，不用禁用按钮表达当前项。涉及 AbilityPage、MemoryPage、ProfilePage、AppearancePage、MaterialPanel、新建伙伴对话框。
+2. 用户文案：模板与用户可见字符串中零内部术语。验收命令：对 `src/app/**/*.vue` 与 `src/core/**/*.ts` 的用户可见字符串 grep `select_preset|configure_model|原子|伪事务|宿主|签发|阶段|投影|契约|修订|面板尚未|IPC|快照`，结果 0（注释与测试除外）；实例 ID 等收进「实例详情」折叠。
+3. 伙伴形象：左轨、侧栏、档案头像与对话空态用预览形象插画（`#mb-cat` 同款 SVG 或当前素材缩略图），空态为 96px 插画＋「和{名字}聊聊吧」＋说明；当前会话改 `aria-current` 而非 `:disabled`，不降透明度，悬停不覆盖 `accent-soft` 选中底色。**开场选项预览中不存在，不纳入本单**，需用户另行确认。
+4. 右键菜单：每项带预览 `svg.i` 图标；状态头带 26px 头像（心情/精力计仍暂停，不加）；`html[data-window='menu'|'bubble']` 的 html、body、`#app` 背景透明，真实窗口截图须见到桌面底色。
+5. 跨窗主题：按裁定 1 接入后，切换伙伴或深浅色，pet/bubble/menu 的 `data-theme` 与 `--h/--cm` 与主窗一致（原生冒烟加断言）。
+6. 标题副标题：15 页 h1/副标题逐字对齐预览（如能力页「能力」、记忆页「记住的小事」、诊断页「运行诊断」），`registry.ts` 标题与页面 h1 一致（加单测）；预览中无页头的对话页、工作台照预览。
+- 验收：①两尺寸（960×720、1440×900）× 浅深色逐页截图与预览并排对照，附差异说明，只允许已裁定的差异（合成数据、暂停功能空态）；②DOM 断言零裸原生控件（每个可见 input/select/textarea 带 `.input` 或指定组件类）；③文案 grep 为 0；④P1/P2 修复附回归；⑤typecheck、node:test、build、Rust 全链门、smoke:native、ui-navigation-smoke、portable-smoke（重新打包）在空闲机器全过；⑥暂停范围不变，不新增依赖。
+
+## 前端 v2 重构 V2-5 收尾与验收（2026-10-25，领队终审：验证门通过，视觉还原退回 V2-R）
 
 清理：迁移后失去引用的旧样式删除 4 项 29 行（`.micro`、`.section-label` 及 `::after`、`.consent-status`、`--sidebar` 别名），每项附全仓引用为零证据；`tokens.css` 六个无 `var()` 引用的令牌按「照搬预览基线」定位保留、去留待领队裁定，`--shadow-raised` 因被组件契约测试断言保留。`apps/moe-buddy-tauri/README.md` 更新为 v2 现状：四窗口（main/pet/bubble/menu，尺寸与守卫）、五作用域十五页（registry 为唯一事实源）、V2-3 只读/编辑形态（含领队两处修正）、主题仅本次运行且跨窗中继未批、冒烟构建顺序教训（先 npm run build 再 cargo build，调试构建编译期嵌入 dist）、三个截图脚本用法。完整原生冒烟：队员侧 101/101（12 实例零强杀，menu-play 抖动未复现），队长在合入后的主工作区按正确顺序复跑亦 **101/101**。逐页比对：真实应用 68 张（两尺寸×浅深×17 页面状态）＋预览侧 73 张＋**73 对并排图**与差异说明在队员任务记录 `target/v2-screens/v25-2026-10-25T10-08-30-888Z/`；七类差异（合成数据 vs 空态、菜单无心情精力计、预设只读跳转、档案页人设只读、无「让伙伴改改」、主题色相随伙伴、头像首字母）全部为方案与裁定授权的差异，无布局破损或令牌漂移。便携包：队员侧 `releases/Moe-Buddy-0.1.0-windows-x64-20261025-183533.zip`（SHA-256 3acf98b1…d315）；队长在主工作区按同一脚本重打 **`releases/Moe-Buddy-0.1.0-windows-x64-20261025-184325.zip`（SHA-256 4b8c5895921e34a2e2d7466d78d46933a196a2e3adad7de35c246b7d9c031fa4，含 .sha256 边车）**，临时解压运行 portable-smoke 全过：两次无参数启动退出码 0、草稿取消保留/确认丢弃、同一数据根重启身份保持且已确认草稿不复活、五作用域导航与十五页容器断言、默认数据根零写入（LOCALAPPDATA 指向意外目录断言通过）、包内无测试 data。验证门：typecheck、node:test 371/371、生产构建、完整冒烟、portable-smoke、check-docs、git diff --check 在队员侧与队长侧全部通过。时序敏感备注：menu-play「未收起」历史一次、便携冒烟「返回对话页」曾在队长并发 cargo 构建时连续三次超时、空闲复跑即过——**冒烟与打包验证应在空闲机器执行**（构建顺序注意事项已在 README，负载敏感教训记入本节）。待领队终审项：tokens 六令牌去留、跨窗主题中继三条提案选型、osd.header 白名单取舍、伙伴缺省色相派生方式、portable-smoke 新增断言保留与否。
 
-## 前端 v2 重构 V2-4 外观、主题与动作页（2026-10-25，队长自验，待领队审核）
+## 前端 v2 重构 V2-4 外观、主题与动作页（2026-10-25，领队终审：有条件通过，跨窗主题与令牌纳入 V2-R）
 
 按方案完成：新建 `src/core/theme.ts` 唯一主题模块（`moe-buddy/theme@1` 白名单与预览 THEME_KEYS 一致、范围校验、拒绝未知字段、8 KiB 上限、48×48 饱和度加权取色、浓淡 0.35–1.2、近乎无彩色退化 0.15、导入导出往返与 diff 纯函数）；「外观与主题」页三 Tab（形象＝MaterialPanel 语义不变且隐藏拒拖放；主题＝自动取色或手动色相浓淡＋实时预览；主题代码＝逐输入校验、指名字段错误并禁用应用、Blob 导出 `<伙伴名>.moetheme`、input file 导入，零新增 IPC）；`.themed` 作用域只注入主窗根节点 `--h/--cm`，切换伙伴平滑过渡并遵守 prefers-reduced-motion，深浅色沿用 V2-1 机制；主题仅会话级 Map 不落盘、界面写明、撤权清场；提议 diff 卡片仅组件＋夹具、生产无发起入口；「动作」页片段卡片网格（数据来自 requestMaterialState 冻结投影，阶段/帧数契约未供处明示不虚构）、播放/暂停/停止复用既有命令、状态绑定只读空态＋工作台入口；动画工作台空态「编辑动作图需 A3 阶段」。**折叠完成 V2-1 遗留**：native-smoke 旧六页业务实例全量迁移到五作用域导航（断言等价迁移、多处等待条件加强），完整原生冒烟 **101/101 全绿、12 实例全部正常退出、无强杀**。随轮修复既有根因缺陷：`materialContext` 冻结 computed 读非响应式 getter 导致伙伴上下文停在 rev 1（宿主正确拒绝 `buddy_context_stale`），改为读响应式快照 ref；左轨点击当前伙伴头像返回伙伴作用域（预览既有行为，纯呈现导航）。
 
@@ -12,7 +98,7 @@
 
 待领队过目：①**跨窗口主题限制**——宠物窗/气泡/菜单为独立 WebView，CSS 变量无法跨窗传播，本阶段主题只在主窗生效；队员提出三条最小宿主中继提案（易失主题态上报 / **定向 `prototype://theme` 事件下发（队员推荐，负载仅 hue+chroma，与 V2-2 定向事件模式一致）** / 打开事件携带），未擅改 src-tauri，请裁定是否授权及选型；②`osd.header` 白名单取 name/preset/status/paused，未收预览默认的 mood/energy（心情/精力属暂停阶段）；③伙伴缺省色相由 buddyId 的 FNV 哈希稳定派生（未编辑也能看到切换过渡），或改统一默认值请定夺；④「素材首帧取色」受 `requestMaterialPixels` 仅 pet 窗限制，落在本地文件/内置形象渲染路径，素材帧像素需上述中继；⑤v2Shell 合成守卫移除 `moetheme` 标记（现为真实导出扩展名）并补「改改」发起按钮守卫，净强度不降；⑥pet 素材命令拒绝文案正则对齐宿主固定文案（原 `/main-window only/` 宿主从未实现，拒绝语义不变）。
 
-## 前端 v2 重构 V2-2 桌面交互层（2026-10-25，队长自验，待领队审核）
+## 前端 v2 重构 V2-2 桌面交互层（2026-10-25，领队终审：有条件通过，P1 迟到回包与 P2 测试待 V2-R 修复）
 
 按设计门裁定完成：`tauri.conf.json` 配置声明 `bubble`（330×360）与 `menu`（680×560），初始隐藏、不抢焦点，能力文件仅事件监听、零 core:window 权限；守卫改为「标签×子命令×参数」矩阵——标签取自 Tauri 可信调用上下文、默认拒绝、`prototype_frame` 补守卫、menu 零业务派发、`open_panel` 移出菜单白名单；`prototype_window` 新增 `show_main`(仅 chat/memory/ability)/`open_bubble`/`open_menu`/`close_self`，宿主显示主窗并定向发导航事件、主窗走自己的 Hide/Open 回执切页；菜单不派发 `select_preset`，只读显示当前预设名并跳能力页；`prototype_snapshot` 与派发回执按窗口输出受限视图（Rust 返回前过滤）；气泡发送最小前置为同一次 Rust 调用内重建聊天面板（不显示不聚焦主窗、挂起确认直接拒绝、重建后会话与草稿修订不变有测试）；菜单 play 经唯一 worker 队列与主窗素材命令串行、完成后素材事件同步主窗；定位按目标显示器工作区与 DPI（含负坐标、多屏）、菜单方向打开时确定展示期稳定、透明空白首击收起；PetView 单击无动作/双击开气泡/右键与 Shift+F10 开菜单，拖动、alpha 命中掩码、素材播放零回退；BubbleView 显示当前会话最近 3 条＋「查看全部 N 条」走 show_main(chat) 并关气泡、Enter 发送/Shift+Enter 换行/Esc 关闭/组字不发/失焦先 flush、撤权清空禁用、Unknown 不重发；choice 模式（数字键直选、12 秒收起、与聊天/菜单互斥、结果绑定请求 ID 拒收迟到、夹具入口生产构建排除）；同一份草稿两个编辑入口以宿主拒绝为准、本地保留文本不自动覆盖。
 
@@ -20,7 +106,7 @@
 
 待领队过目：①`open_bubble` 的 `PrepareChatPanel` 打开前置——已批准「派发前置」的同机制扩展（聊天面板被关窗销毁后，气泡打开时需重建才能读到历史投影），不同意则撤除该前置；②菜单状态头暂用共享令牌默认色相，伙伴主题对象待 V2-4 接入；③pet 的 `show_pet`/`hide_pet` 前端矩阵从「允许」对齐为「本地拒绝」（宿主从未接受过，三条测试改写已注明理由）；④气泡 Unknown 解锁条件为「快照显示草稿已清空且该消息入库」，不重发任何命令；⑤既有全套原生冒烟的业务实例 1 仍卡在旧六页导航选择器（V2-1 遗留缺口；计划 V2-1 节本要求同步更新冒烟脚本选择器），已折叠进 V2-4 一并迁移后跑通全量冒烟；⑥多屏与混合 DPI、真实 IME 组字、OS 级拖动位移未验（与既往口径一致，组件级回归覆盖调用链）。
 
-## 前端 v2 重构 V2-3 API 预设下沉（2026-10-25，队长自验，待领队审核）
+## 前端 v2 重构 V2-3 API 预设下沉（2026-10-25，领队终审：通过，导航冒烟迁移待 V2-R）
 
 按方案 b 与领队两处修正完成：「设置 › API 预设」改为只读目录（端点、模型、Key 状态、类型、高级参数与绑定伙伴，零输入控件、零 IPC，页面注明「连接修改暂在伙伴能力页」）；「伙伴 › 能力」承载预设绑定选择＋该伙伴外传许可＋端点/模型/人设/Key 原子表单，保存仍是单次 `configure_model` 提交、无伪事务；人设留在能力页表单内，档案页只读展示并附「在能力页修改」跳转；能力页↔设置页共用 presets 面板跳过 Hide/Open 的做法保留。新增 `src/core/presetCatalog.ts` 纯投影与 `tests/v2Presets.test.cjs` 7 项回归，含领队指定三项：换预设后外传许可失效、Key 字段不回显（夹带 apiKey 的快照整份拒绝、提交 `apiKey: null`）、多伙伴绑定展示。证据：队员侧 vue-tsc 通过、node:test **319/319**（基线 312＋7）、构建通过；队长合入组合复验 **342/342**。四张规定截图在队员任务记录 `target/v2-screens/2026-10-25T02-50-17-859Z/`，能力页与设置页目检 8 张在 `target/v2-screens-v23/2026-10-25T02-50-19-708Z/`（程序化核对：设置页输入控件 0 个、两尺寸无横向溢出）。待领队过目：类型与高级参数本轮只读展示（`configure_model` 不接收，可编辑待 (a) 命令拆分另案）；非活动预设的 Key 状态与非活动伙伴的绑定是本次进程观察值（宿主仅返回活动伙伴字段，界面已标注）；显式换预设会放弃旧连接的未保存编辑（人设草稿保留），提示已写明。
 
@@ -53,7 +139,7 @@
 
 按[前端 v2 重构施工方案](AGENT-MEMORY-PLAN.md#前端-v2-重构施工方案2026-10-25待施工) V2-3 的设计门要求，**建议选 (b) 不改宿主**：本轮不新增预设 CRUD 命令、不拆分 `configure_model`，「设置 › API 预设」只读展示端点、模型、Key（不回显明文）、类型与高级参数，并列出绑定该预设的伙伴；编辑仍在「伙伴 › 能力」页用既有 `configure_model` 原子命令完成，界面写清「连接修改暂在伙伴能力页」；档案页只读展示人设并附「在能力页修改」入口——领队修正：人设与连接同属一个提交命令，暂不移档案页编辑，等 (a) 拆分命令后再做。依据是计划中领队既有倾向（先走 (b) 交付外观，(a) 的命令拆分另案评审）。领队 2026-10-25 已批准 (b) 并附两处修正（详见上方「领队审核」节）：「设置 › API 预设」只读展示，端点、模型、Key、外传许可的编辑放在「伙伴 › 能力」页（与 V2-1 过渡形态相反，实施时对调）；人设留在能力页、档案页只读加跳转入口。无论形态如何，修改端点或模型后外传许可失效、配置 Key 不等于允许外传、Key 不回显三条不变。验收新增「换预设后许可失效」「Key 字段不回显」「多伙伴绑定展示」回归，模型配置既有回归全部迁移通过。
 
-## 前端 v2 重构 V2-1 主窗新外壳（2026-10-25，有条件通过，两项 P2 待修）
+## 前端 v2 重构 V2-1 主窗新外壳（2026-10-25，领队终审：通过，两项 P2 已复核修复）
 
 按[前端 v2 重构施工方案](AGENT-MEMORY-PLAN.md#前端-v2-重构施工方案2026-10-25待施工)落地 v2 外壳：左轨（伙伴切换/新建、资源库/工作台/设置/诊断入口）、上下文侧栏、顶栏（标题、外传状态胶囊、命令面板入口、窗口按钮），五作用域十五页换新 ID（`data-page`/`data-page-view` 同步，冒烟脚本选择器同步更新）；命令面板 Ctrl K 与 Ctrl B 收侧栏为纯前端行为，导航仍走既有 Hide/Open 回执，撤权、草稿保护、管理稿离开确认语义保留；原「伙伴」页职能拆入左轨与档案页，原模型页拆入能力页与设置·API 预设（过渡形态）；未开放分区统一 EmptyState「尚未开放」且无合成数据；base.css 旧色值全部改引 `tokens.css` 令牌，`data-theme` 深浅色挂 `html` 默认跟随系统、不落盘；窄窗收上下文栏、保留左轨。V2-0 遗留的 composables 补拆完成：useSnapshot/useDrafts/useNavigation/useBuddyRegistry/useSessionChat/useModelConfig/useMemoryPanel/useCommandLock 及共享 kernel 落位 `src/app/composables/`，MainView 由 3769 行降至 **1474 行**（≤1500），四条读 MainView 源码的 VM 探针回归改经 `tests/mainViewHarness.cjs` 真实装载器执行，断言原样保留。施工与测试由队员完成，队长在独立 worktree 复跑并合入主工作区复验：vue-tsc 通过、node:test **307/307**（基线 301，新增 6 项：注册表契约、作用域切换、新建成功进档案、命令面板键盘、空态不含合成数据、深浅色与侧栏折叠）、生产构建通过、check-docs 通过；四张 960×720/1440×900 浅深色截图（真实 WebView2）在队员任务记录 `target/v2-screens/2026-10-24T20-09-06-961Z/`。原生冒烟与 Rust 全链门未运行（本阶段不涉 src-tauri，按方案非必跑，如实记录）；能力页外传许可只读展示、能力页与设置·API 预设共用 presets 面板零 IPC、档案页人设只读等过渡形态待 V2-3 归位。
 

@@ -137,6 +137,22 @@
   background: var(--warn);
 }
 
+/* 伙伴形象插画（预览 #mb-cat）：左轨、侧栏、档案头像与聊天空态共用。 */
+.main-view .rail-pet-art {
+  width: 32px;
+  height: 32px;
+}
+
+.main-view .who-avatar-art {
+  width: 32px;
+  height: 32px;
+}
+
+.main-view .avatar-lg svg {
+  width: 52px;
+  height: 52px;
+}
+
 .main-view .rail-btn {
   width: 40px;
   height: 40px;
@@ -322,12 +338,14 @@
   margin-top: 2px;
 }
 
-.main-view .session-chip.active {
-  background: var(--accent-soft);
+.main-view .session-chip:not(.active):hover {
+  background: var(--hover);
 }
 
-.main-view .session-chip:hover {
-  background: var(--hover);
+.main-view .session-chip.active,
+.main-view .session-chip.active:hover {
+  /* 当前会话选中底色不被悬停覆盖；仅靠 aria-current 呈现，不禁用、不降透明度。 */
+  background: var(--accent-soft);
 }
 
 .main-view .session-text {
@@ -795,26 +813,6 @@
   margin-top: 3px;
 }
 
-.main-view .section-title {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 19px;
-}
-
-.main-view .section-title h2 {
-  margin: 0;
-  font-size: var(--font-size-17);
-  letter-spacing: -0.2px;
-}
-
-.main-view .section-title p {
-  margin: 5px 0 0;
-  font-size: var(--font-size-12);
-  color: var(--ink-3);
-}
-
 .main-view .divider {
   height: 1px;
   background: var(--line);
@@ -873,6 +871,34 @@
 }
 
 /* ---------- 聊天页：消息流与输入区；会话列表已按 v2 预览移入上下文侧栏 ---------- */
+.main-view .chat-empty {
+  margin: 10vh auto 0;
+  max-width: 380px;
+  text-align: center;
+  color: var(--ink-2);
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+}
+
+.main-view .chat-empty .chat-empty-art {
+  width: 96px;
+  height: 96px;
+}
+
+.main-view .chat-empty h2 {
+  margin: 8px 0 4px;
+  font-size: var(--font-size-17);
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.main-view .chat-empty p {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--font-size-12);
+}
+
 .main-view .messages {
   flex: 1;
   overflow: auto;
@@ -1026,12 +1052,48 @@
   white-space: nowrap;
 }
 
-/* ---------- 管理面板骨架（记忆 / API 预设 / 诊断 / 能力） ---------- */
-.main-view .panel-shell {
+/* ---------- 卡片（v2 预览平铺卡：头 card-h + 体 card-b，无三层嵌套框） ---------- */
+.main-view .card {
+  background: var(--panel);
   border: 1px solid var(--line);
   border-radius: var(--radius-card);
-  background: var(--panel);
-  box-shadow: var(--shadow-1);
+}
+
+.main-view .card + .card {
+  margin-top: 14px;
+}
+
+.main-view .card-h {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.main-view .card-h h3 {
+  margin: 0;
+  font-size: var(--font-size-13);
+  font-weight: 650;
+}
+
+.main-view .card-h .sp {
+  flex: 1;
+}
+
+.main-view .card-b {
+  padding: 16px;
+}
+
+.main-view .card-b > :first-child,
+.main-view .panel-body > :first-child {
+  margin-top: 0;
+}
+
+/* ---------- 管理面板骨架（记忆 / API 预设 / 诊断 / 能力） ----------
+   视觉与预览一致为平铺卡片；panel-shell/panel-body/panel-form 仅作为
+   布局容器与原生冒烟依赖的定位标记保留，不再绘制任何边框或底色。 */
+.main-view .panel-shell {
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -1051,21 +1113,6 @@
   min-height: 0;
 }
 
-.main-view .panel-block {
-  border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-  padding: 14px 16px;
-  display: grid;
-  gap: 10px;
-  background: var(--bg);
-}
-
-.main-view .panel-block h3 {
-  margin: 0;
-  font-size: var(--font-size-13);
-  font-weight: 650;
-}
-
 .main-view .panel-status {
   display: flex;
   flex-wrap: wrap;
@@ -1075,18 +1122,13 @@
 }
 
 .main-view .panel-form {
-  display: grid;
-  gap: 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-  padding: 14px 16px;
-  background: var(--bg);
+  min-width: 0;
 }
 
-.main-view .panel-form h3 {
-  margin: 0;
-  font-size: var(--font-size-13);
-  font-weight: 650;
+/* 卡片体内的表单字段纵向栅格。 */
+.main-view .form-grid {
+  display: grid;
+  gap: 12px;
 }
 
 .main-view .panel-actions {
@@ -1107,17 +1149,216 @@
   font-size: var(--font-size-12);
 }
 
-.main-view .checkbox-row {
+/* ---------- 表单控件（v2 预览 .input / .field / .help） ---------- */
+.main-view .input {
+  width: 100%;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: var(--radius-small);
+  border: 1px solid var(--line-2);
+  background: var(--bg);
+  color: var(--ink);
+  outline: 0;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.main-view .input:focus {
+  border-color: var(--accent-line);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  background: var(--panel);
+}
+
+.main-view .input:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.main-view textarea.input {
+  height: auto;
+  padding: 9px 11px;
+  resize: vertical;
+}
+
+.main-view select.input {
+  padding-right: 28px;
+}
+
+.main-view textarea.input.code {
+  font-family: var(--mono);
+  font-size: var(--font-size-12);
+  line-height: 1.65;
+  tab-size: 2;
+  min-height: 220px;
+  white-space: pre;
+}
+
+/* 发送许可信任开关：外显 consent 块 + button[role=switch]。 */
+.main-view .consent {
   display: flex;
-  gap: 8px;
+  gap: 14px;
   align-items: flex-start;
+  padding: 14px 16px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--line-2);
+  background: var(--bg);
+}
+
+.main-view .consent.on {
+  border-color: oklch(0.82 0.08 70);
+  background: var(--warn-soft);
+}
+
+.main-view .consent > div {
+  min-width: 0;
+}
+
+.main-view .consent ul {
+  margin: 6px 0 0;
+  padding-left: 16px;
+  color: var(--ink-2);
+  font-size: var(--font-size-12);
+}
+
+.main-view .switch {
+  position: relative;
+  width: 36px;
+  height: 20px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--line-2);
+  transition: background 0.2s;
+  margin-top: 2px;
+  padding: 0;
+  border: 0;
+}
+
+.main-view .switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--panel);
+  box-shadow: var(--shadow-1);
+  transition: transform 0.2s var(--ease);
+}
+
+.main-view .switch[aria-checked='true'] {
+  background: var(--warn);
+}
+
+.main-view .switch[aria-checked='true']::after {
+  transform: translateX(16px);
+}
+
+/* 行内小开关（清除 Key 等行内项）。 */
+.main-view .mini-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
   font-size: var(--font-size-12);
   line-height: 1.7;
   color: var(--ink-2);
 }
 
-.main-view .checkbox-row input {
-  margin-top: 4px;
+.main-view .mini-switch {
+  position: relative;
+  width: 30px;
+  height: 17px;
+  border-radius: 999px;
+  background: var(--line-2);
+  flex: none;
+  transition: background 0.2s;
+  padding: 0;
+  border: 0;
+}
+
+.main-view .mini-switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--panel);
+  transition: transform 0.2s var(--ease);
+}
+
+.main-view .mini-switch[aria-checked='true'] {
+  background: var(--accent);
+}
+
+.main-view .mini-switch[aria-checked='true']::after {
+  transform: translateX(13px);
+}
+
+/* 外观页配色单选卡（label.radio-card 包住原生 radio，accent-color 上色）。 */
+.main-view .radio-card {
+  display: flex;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-control);
+  cursor: pointer;
+  align-items: flex-start;
+  font-weight: 400;
+}
+
+.main-view .radio-card:has(input:checked) {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.main-view .radio-card + .radio-card {
+  margin-top: 8px;
+}
+
+.main-view .radio-card input {
+  accent-color: var(--accent);
+  margin-top: 3px;
+}
+
+.main-view .radio-card span {
+  display: grid;
+  gap: 2px;
+  font-size: var(--font-size-12);
+}
+
+.main-view .radio-card small {
+  color: var(--muted);
+  font-size: var(--font-size-11);
+}
+
+/* 折叠详情（实例详情等）：预览 details.more 同款。 */
+.main-view details.more summary {
+  cursor: pointer;
+  color: var(--ink-2);
+  font-size: var(--font-size-12);
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.main-view details.more summary::-webkit-details-marker {
+  display: none;
+}
+
+.main-view details.more summary::before {
+  content: '›';
+  transition: transform 0.15s;
+  display: inline-block;
+}
+
+.main-view details.more[open] summary::before {
+  transform: rotate(90deg);
+}
+
+.main-view details.more[open] .buddy-detail-list {
+  margin-top: 12px;
 }
 
 /* ---------- 记忆页 ---------- */
@@ -1194,71 +1435,16 @@
 }
 
 .main-view .remember-form {
-  border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-  padding: 14px 16px;
   display: grid;
-  gap: 10px;
-  background: var(--bg);
 }
 
-.main-view .remember-form h3 {
-  margin: 0;
-  font-size: var(--font-size-13);
-  font-weight: 650;
-}
-
-/* ---------- 预设列表（能力页） ---------- */
-.main-view .preset-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: 8px;
-}
-
-.main-view .preset-list li {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 11px 14px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-  background: var(--bg);
-}
-
-.main-view .preset-list li.selected {
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-}
-
+/* ---------- 预设只读目录（设置页）与能力页连接表单 ---------- */
 .main-view .preset-text {
   min-width: 0;
 }
 
 .main-view .preset-text strong {
   font-size: var(--font-size-13);
-}
-
-.main-view .preset-text .panel-note {
-  margin: 3px 0 0;
-}
-
-.main-view .preset-endpoint {
-  overflow-wrap: anywhere;
-}
-
-/* ---------- 预设只读目录（设置页）与能力页连接表单 ---------- */
-.main-view .preset-card {
-  gap: 12px;
-}
-
-.main-view .preset-card-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
 }
 
 .main-view .preset-facts {

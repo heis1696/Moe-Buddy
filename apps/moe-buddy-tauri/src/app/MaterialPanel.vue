@@ -191,7 +191,7 @@ async function refreshState(): Promise<void> {
       notice.value = null;
     }
   } catch {
-    if (!disposed) notice.value = '无法读取素材状态，请从桌面宿主重试。';
+    if (!disposed) notice.value = '无法读取素材状态，请从桌面应用重试。';
   }
 }
 
@@ -231,7 +231,7 @@ async function send(command: MaterialCommand): Promise<boolean> {
       activeCommandToken === token &&
       contextAtStart === currentContextKey.value
     ) {
-      notice.value = reply.error?.message ?? '桌面宿主拒绝了本次素材命令。';
+      notice.value = reply.error?.message ?? '桌面应用拒绝了本次素材命令。';
     }
     return reply.ok;
   } catch {
@@ -442,7 +442,11 @@ onBeforeUnmount(() => {
     <div class="material-controls">
       <label class="material-action">
         动作
-        <select v-model="selectedAction" :disabled="!canOperate || commandBusyForContext || actions.length === 0">
+        <select
+          v-model="selectedAction"
+          class="input"
+          :disabled="!canOperate || commandBusyForContext || actions.length === 0"
+        >
           <option v-if="actions.length === 0" value="">无可用动作</option>
           <option v-for="action in actions" :key="action.id" :value="action.id">{{ action.label }}</option>
         </select>
@@ -547,13 +551,12 @@ onBeforeUnmount(() => {
   color: var(--ink);
 }
 
-.material-action select {
+.material-action select.input {
   min-width: 8rem;
+  width: auto;
+  height: auto;
+  padding-top: 8px;
+  padding-bottom: 8px;
   font-weight: 400;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-  background: var(--surface);
-  padding: 8px 10px;
-  color: var(--ink);
 }
 </style>

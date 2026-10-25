@@ -33,6 +33,8 @@ const CLOSE_QUEUE_CAPACITY: usize = 8;
 const MAX_COMMAND_BYTES: usize = 32_768;
 const MAX_HIT_CELLS: usize = 256 * 256;
 const MAX_MANAGEMENT_DRAFT_VERSION: u64 = 9_007_199_254_740_991;
+const PROTOTYPE_THEME_EVENT: &str = "prototype://theme";
+const PROTOTYPE_THEME_TARGETS: [&str; 3] = ["pet", "bubble", "menu"];
 const MAX_PRESENTATION_SEQUENCE: u64 = 9_007_199_254_740_991;
 const RETENTION_MAINTENANCE_INTERVAL: Duration = Duration::from_secs(30);
 const TRAY_ID: &str = "moe-buddy-tray";
@@ -559,6 +561,97 @@ struct HostState {
     latest: Arc<Mutex<Snapshot>>,
     frame: Arc<Mutex<FrameSnapshot>>,
     exit: Arc<ExitMailbox>,
+    theme: ThemeCache,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum PrototypeThemeMode {
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PrototypeTheme {
+    hue: u16,
+    chroma: f64,
+    mode: PrototypeThemeMode,
+}
+
+impl PrototypeTheme {
+    const DEFAULT: Self = Self {
+        hue: 150,
+        chroma: 1.0,
+        mode: PrototypeThemeMode::Light,
+    };
+
+    fn validate(self) -> Result<Self, String> {
+        if self.hue > 359 || !self.chroma.is_finite() || !(0.0..=1.6).contains(&self.chroma) {
+            return Err("invalid prototype theme values".to_owned());
+        }
+        Ok(self)
+    }
+}
+
+fn prototype_theme_allowed(label: &str) -> bool {
+    label == "main"
+}
+
+/// 浮窗读取最近一次主题的窗口白名单：四窗都是事件接收方，其余默认拒绝。
+fn prototype_theme_state_allowed(label: &str) -> bool {
+    matches!(label, "main" | "pet" | "bubble" | "menu")
+}
+
+/// 最近一次生效主题的宿主缓存：主窗上报与撤权默认下发都经这里留底，
+/// 装载晚于首份事件的浮窗用 `prototype_theme_state` 补拉，消除订阅竞态。
+#[derive(Default)]
+struct ThemeCacheState {
+    theme: Option<PrototypeTheme>,
+    revoked: bool,
+}
+
+#[derive(Clone, Default)]
+struct ThemeCache(Arc<Mutex<ThemeCacheState>>);
+
+impl ThemeCache {
+    fn set_revoked(&self, revoked: bool) {
+        self.0.lock().expect("theme mutex poisoned").revoked = revoked;
+    }
+
+    fn report<E>(
+        &self,
+        theme: PrototypeTheme,
+        emit: impl FnOnce() -> Result<(), E>,
+    ) -> Result<(), ThemeReportError<E>> {
+        let mut state = self.0.lock().expect("theme mutex poisoned");
+        if state.revoked {
+            return Err(ThemeReportError::Revoked);
+        }
+        state.theme = Some(theme);
+        emit().map_err(ThemeReportError::Emit)
+    }
+
+    fn revoke<E>(&self, emit: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
+        let mut state = self.0.lock().expect("theme mutex poisoned");
+        state.revoked = true;
+        state.theme = Some(PrototypeTheme::DEFAULT);
+        emit()
+    }
+
+    fn current(&self) -> PrototypeTheme {
+        self.0
+            .lock()
+            .expect("theme mutex poisoned")
+            .theme
+            .unwrap_or(PrototypeTheme::DEFAULT)
+    }
+}
+
+#[derive(Debug)]
+enum ThemeReportError<E> {
+    Revoked,
+    Emit(E),
 }
 
 fn project(app: &ChatApplication) -> Snapshot {
@@ -809,6 +902,9 @@ trait HostPort {
     fn emit_material(&mut self, _state: MaterialState) -> Result<(), String> {
         Ok(())
     }
+    fn emit_theme(&mut self, _theme: &PrototypeTheme) -> Result<(), String> {
+        Ok(())
+    }
     fn apply_hit_mask(&mut self, width: u16, height: u16, alpha: &[u8]) -> Result<(), String>;
     fn poll_hit_mask(&mut self, width: u16, height: u16, alpha: &[u8]);
     fn notify_error(&mut self, code: &str);
@@ -865,11 +961,12 @@ fn frame_index_for_progress(
 
 struct TauriPort {
     handle: AppHandle,
+    theme: ThemeCache,
 }
 
 impl TauriPort {
-    fn new(handle: AppHandle) -> Self {
-        Self { handle }
+    fn new(handle: AppHandle, theme: ThemeCache) -> Self {
+        Self { handle, theme }
     }
 
     fn window(&self, label: &str) -> Result<tauri::WebviewWindow, String> {
@@ -911,6 +1008,7 @@ impl HostPort for TauriPort {
     }
 
     fn emit_snapshot(&mut self, snapshot: &Snapshot) -> Result<(), String> {
+        self.theme.set_revoked(snapshot.revoked);
         // 主窗拿完整快照；bubble/menu 只收宿主过滤后的受限视图（返回前完成过滤，
         // 事件负载不含记忆、诊断、会话目录正文或模型配置）。Tauri 2 的 window.emit
         // 是广播、且前端 listen 默认 target 为 Any：三个窗口各用独立事件名，
@@ -971,6 +1069,18 @@ impl HostPort for TauriPort {
             }
         }
         Ok(())
+    }
+
+    fn emit_theme(&mut self, theme: &PrototypeTheme) -> Result<(), String> {
+        // 撤权默认值也经此下发：留底后广播，装载晚的浮窗补拉拿到的是复位值。
+        self.theme.revoke(|| {
+            for label in PROTOTYPE_THEME_TARGETS {
+                self.handle
+                    .emit_to(label, PROTOTYPE_THEME_EVENT, theme)
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        })
     }
 
     fn apply_hit_mask(&mut self, width: u16, height: u16, alpha: &[u8]) -> Result<(), String> {
@@ -1039,6 +1149,8 @@ struct HostWorker<P: HostPort> {
     animator: Option<Animator<FourFramePlayer>>,
     #[cfg(test)]
     player: FourFramePlayer,
+    #[cfg(test)]
+    material_execution_hook: Option<Arc<dyn Fn() + Send + Sync>>,
     port: P,
     latest: Arc<Mutex<Snapshot>>,
     frame: Arc<Mutex<FrameSnapshot>>,
@@ -1158,6 +1270,8 @@ impl<P: HostPort> HostWorker<P> {
             animator: Some(animator),
             #[cfg(test)]
             player: _player,
+            #[cfg(test)]
+            material_execution_hook: None,
             port,
             latest,
             frame,
@@ -1259,6 +1373,8 @@ impl<P: HostPort> HostWorker<P> {
             animator: Some(animator),
             #[cfg(test)]
             player: _player,
+            #[cfg(test)]
+            material_execution_hook: None,
             port,
             latest,
             frame,
@@ -1689,6 +1805,7 @@ impl<P: HostPort> HostWorker<P> {
                 snapshot.persistence_enabled = false;
                 self.decorate_management_snapshot(&mut snapshot);
                 self.publish_snapshot(&snapshot);
+                self.publish_default_theme_after_revoke();
             }
             return DispatchResult {
                 snapshot: Some(self.latest_snapshot()),
@@ -1720,6 +1837,7 @@ impl<P: HostPort> HostWorker<P> {
                 self.management_exit_version = Some(self.management_status.version);
             }
             self.host_notice = Some("授权已撤回；模型设置与本次凭据已清除".into());
+            self.publish_default_theme_after_revoke();
         }
         let mut snapshot = match self.current_projection() {
             Ok(snapshot) => snapshot,
@@ -3909,15 +4027,24 @@ impl<P: HostPort> HostWorker<P> {
         }
     }
 
+    fn publish_default_theme_after_revoke(&mut self) {
+        if let Err(error) = self.port.emit_theme(&PrototypeTheme::DEFAULT) {
+            eprintln!("moe-buddy-tauri: default theme event failed: {error}");
+        }
+    }
+
     /// 气泡打开前置：确认未挂起时恢复聊天业务面板（不显示、不聚焦主窗），
     /// 让气泡打开即可读到当前会话的历史投影；确认挂起时保持原样，气泡以
     /// closeConfirmation 呈现禁用态。
     fn prepare_chat_panel(&mut self, now_ms: u64) -> Result<(), String> {
-        if self.bubble_entry_blocked().is_some() {
-            return Ok(());
+        if let Some(reason) = self.bubble_entry_blocked() {
+            return Err(reason.to_owned());
         }
         let current = self.app_snapshot()?;
-        if !current.revoked && chat_visibility(&current) != PanelVisibility::Visible {
+        if current.revoked {
+            return Err("buddy authorization has been revoked".to_owned());
+        }
+        if chat_visibility(&current) != PanelVisibility::Visible {
             let opened = self.apply_business(Action::Open(PanelKind::Chat), now_ms);
             if let Some(error) = opened.error {
                 return Err(error.message);
@@ -3968,6 +4095,10 @@ impl<P: HostPort> HostWorker<P> {
         command: MaterialCommand,
         context: BuddyContext,
     ) -> MaterialReply {
+        #[cfg(test)]
+        if let Some(hook) = &self.material_execution_hook {
+            hook();
+        }
         let context_error = self
             .context_failure(&context)
             .or_else(|| self.material_lifecycle_failure());
@@ -4925,6 +5056,48 @@ async fn prototype_snapshot(
     Ok(SnapshotEnvelope::Main(Box::new(result)))
 }
 
+#[tauri::command]
+fn prototype_theme(
+    theme: PrototypeTheme,
+    window: tauri::WebviewWindow,
+    state: State<'_, HostState>,
+) -> Result<(), String> {
+    if !prototype_theme_allowed(window.label()) {
+        return Err("this window cannot set the prototype theme".to_owned());
+    }
+    let theme = theme.validate()?;
+    state
+        .theme
+        .report(theme, || {
+            for label in PROTOTYPE_THEME_TARGETS {
+                window
+                    .app_handle()
+                    .emit_to(label, PROTOTYPE_THEME_EVENT, theme)
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        })
+        .map_err(|error| match error {
+            ThemeReportError::Revoked => {
+                "custom themes are unavailable after revocation".to_owned()
+            }
+            ThemeReportError::Emit(error) => error,
+        })
+}
+
+/// 浮窗装载完成后的主题补拉：返回最近一次生效主题；从未上报时返回默认值，
+/// 与撤权下发的复位值一致。只读，不落盘。
+#[tauri::command]
+fn prototype_theme_state(
+    window: tauri::WebviewWindow,
+    state: State<'_, HostState>,
+) -> Result<PrototypeTheme, String> {
+    if !prototype_theme_state_allowed(window.label()) {
+        return Err("this window cannot read the prototype theme".to_owned());
+    }
+    Ok(state.theme.current())
+}
+
 async fn await_dispatch(receive: mpsc::Receiver<DispatchResult>) -> DispatchResult {
     tauri::async_runtime::spawn_blocking(move || receive.recv())
         .await
@@ -5484,21 +5657,7 @@ async fn prototype_material_command(
     // 标签×子命令矩阵：main 全量；menu 只允许 play。命令经唯一 worker 队列
     // 串行执行，与主窗素材命令之间同一时刻只有一个在途；完成后经素材事件
     // 让主窗 MaterialPanel 同步状态，不留无回执的在途态。
-    if !material_command_allowed(label, &command) {
-        return Err("material commands are not allowed from this window".into());
-    }
-    if serde_json::to_vec(&command).map_or(true, |bytes| bytes.len() > MAX_COMMAND_BYTES) {
-        return Err("material command exceeds the byte budget".into());
-    }
-    let (reply, receive) = mpsc::sync_channel(1);
-    state
-        .sender
-        .try_send(Request::MaterialCommand {
-            command,
-            context,
-            reply,
-        })
-        .map_err(|_| "host queue full".to_owned())?;
+    let receive = submit_material_command(&state.sender, label, command, context)?;
     tauri::async_runtime::spawn_blocking(move || receive.recv())
         .await
         .map_err(|_| "host stopped".to_owned())?
@@ -5706,6 +5865,29 @@ fn material_command_allowed(label: &str, command: &MaterialCommand) -> bool {
         "menu" => matches!(command, MaterialCommand::Play { .. }),
         _ => false,
     }
+}
+
+fn submit_material_command(
+    sender: &SyncSender<Request>,
+    label: &str,
+    command: MaterialCommand,
+    context: BuddyContext,
+) -> Result<mpsc::Receiver<MaterialReply>, String> {
+    if !material_command_allowed(label, &command) {
+        return Err("material commands are not allowed from this window".into());
+    }
+    if serde_json::to_vec(&command).map_or(true, |bytes| bytes.len() > MAX_COMMAND_BYTES) {
+        return Err("material command exceeds the byte budget".into());
+    }
+    let (reply, receive) = mpsc::sync_channel(1);
+    sender
+        .try_send(Request::MaterialCommand {
+            command,
+            context,
+            reply,
+        })
+        .map_err(|_| "host queue full".to_owned())?;
+    Ok(receive)
 }
 
 /// `prototype_snapshot` 的按窗口收窄：main 走完整 worker 读取，
@@ -6025,6 +6207,7 @@ pub fn run() -> i32 {
     let latest = Arc::new(Mutex::new(initial));
     let frame = Arc::new(Mutex::new(FrameSnapshot::builtin(0, false, false)));
     let exit = Arc::new(ExitMailbox::new());
+    let theme_cache = ThemeCache::default();
     let management_drafts = Arc::new(ManagementDraftMailbox::default());
     let stop = Arc::new(AtomicBool::new(false));
     let finished = Arc::new(AtomicBool::new(false));
@@ -6035,6 +6218,8 @@ pub fn run() -> i32 {
     let host_latest = latest.clone();
     let host_frame = frame.clone();
     let setup_exit = exit.clone();
+    let host_theme = theme_cache.clone();
+    let worker_theme = theme_cache.clone();
     let host_data_root = startup.data_root;
     let host_generation = generation;
     let host_epoch_start_ms = epoch_start_ms;
@@ -6060,9 +6245,12 @@ pub fn run() -> i32 {
             latest,
             frame,
             exit: exit.clone(),
+            theme: host_theme,
         })
         .invoke_handler(tauri::generate_handler![
             prototype_snapshot,
+            prototype_theme,
+            prototype_theme_state,
             prototype_dispatch,
             prototype_management_draft_state,
             prototype_window,
@@ -6118,7 +6306,7 @@ pub fn run() -> i32 {
                         return;
                     }
                     let worker = match HostWorker::with_buddy_storage(
-                        TauriPort::new(worker_handle),
+                        TauriPort::new(worker_handle, worker_theme),
                         storage,
                         HostWorkerContext {
                             #[cfg(test)]
@@ -8146,6 +8334,7 @@ mod tests {
         errors: Vec<String>,
         snapshots: Vec<Snapshot>,
         frames: Vec<FrameSnapshot>,
+        themes: Vec<PrototypeTheme>,
         main_visible: bool,
         pet_visible: bool,
         exit_code: Option<i32>,
@@ -8198,6 +8387,10 @@ mod tests {
                 .count()
         }
 
+        fn themes(&self) -> Vec<PrototypeTheme> {
+            self.state.lock().unwrap().themes.clone()
+        }
+
         fn errors(&self) -> Vec<String> {
             self.state.lock().unwrap().errors.clone()
         }
@@ -8212,6 +8405,11 @@ mod tests {
     }
 
     impl HostPort for RecordingPort {
+        fn emit_theme(&mut self, theme: &PrototypeTheme) -> Result<(), String> {
+            self.state.lock().unwrap().themes.push(*theme);
+            Ok(())
+        }
+
         fn emit_material(&mut self, state: MaterialState) -> Result<(), String> {
             self.record(format!("material:{}", state.status));
             Ok(())
@@ -8465,6 +8663,12 @@ mod tests {
             self.worker
                 .handle_close(CloseRequest::CloseChat { context, reply });
             receive.recv().expect("close reply")
+        }
+
+        fn prepare_chat_panel(&mut self) -> Result<(), String> {
+            let (reply, receive) = mpsc::sync_channel(1);
+            self.worker.handle(Request::PrepareChatPanel { reply });
+            receive.recv().expect("prepare chat panel reply")
         }
 
         fn confirm_with_intent(
@@ -11613,7 +11817,7 @@ mod tests {
     /// 关闭主窗（干净草稿）会销毁聊天面板；气泡发送须在同一次调用内重建面板：
     /// 不显示主窗、不改变活动会话、不回退草稿修订、不触发关闭确认。
     #[test]
-    fn bubble_send_rebuilds_closed_chat_panel_and_preserves_session_draft_revision() {
+    fn bubble_send_after_draft_rebuild_preserves_session() {
         let mut host = TestHost::new();
         assert!(
             host.dispatch(guarded_draft(&host.snapshot(), "气泡重建前的草稿"))
@@ -11627,8 +11831,6 @@ mod tests {
                 .error
                 .is_none()
         );
-        let revision_baseline = host.snapshot().chat_draft.revision;
-
         let closed = host.close();
         assert!(closed.error.is_none(), "clean close must not fail");
         assert!(!host.snapshot().close_confirmation);
@@ -11644,9 +11846,8 @@ mod tests {
         );
         assert!(!host.port.main_visible(), "main window must stay hidden");
         assert_eq!(host.chat_visibility(), PanelVisibility::Visible);
-        // 重建不改变活动会话、不回退草稿修订、不触发关闭确认。
+        // 重建不改变活动会话或触发关闭确认。
         assert_eq!(host.snapshot().active_session_id, session_before);
-        assert!(host.snapshot().chat_draft.revision >= revision_baseline);
         assert!(!host.snapshot().close_confirmation);
         let sent = host.dispatch_from_bubble(guarded_send(&host.snapshot()));
         assert!(
@@ -11661,6 +11862,78 @@ mod tests {
                 .iter()
                 .any(|m| m.role == "user" && m.text == "气泡重建发送")
         );
+    }
+
+    #[test]
+    fn bubble_send_rebuilds_closed_chat_panel_before_rejecting_empty_draft() {
+        let mut host = TestHost::new();
+        let session_before = host.snapshot().active_session_id.clone();
+        let revision_before = host.snapshot().chat_draft.revision;
+        assert!(host.close().error.is_none());
+        host.visibility("main", false).unwrap();
+        assert_eq!(host.chat_visibility(), PanelVisibility::Closed);
+        assert!(!host.port.main_visible());
+
+        let reply = host.dispatch_from_bubble(guarded_send(&host.snapshot()));
+        assert_eq!(
+            reply.error.as_ref().map(|error| error.code.as_str()),
+            Some("empty_input")
+        );
+        assert_eq!(host.chat_visibility(), PanelVisibility::Visible);
+        assert_eq!(host.snapshot().active_session_id, session_before);
+        assert_eq!(host.snapshot().chat_draft.revision, revision_before);
+        assert!(!host.port.main_visible());
+        assert!(!host.snapshot().close_confirmation);
+    }
+
+    #[test]
+    fn prepare_chat_panel_rebuild_preserves_session_and_draft_revision_without_showing_main() {
+        let mut host = TestHost::new();
+        let initial = host.snapshot();
+        assert!(host.close().error.is_none());
+        host.visibility("main", false).unwrap();
+        assert_eq!(host.chat_visibility(), PanelVisibility::Closed);
+
+        host.prepare_chat_panel().unwrap();
+
+        assert_eq!(host.chat_visibility(), PanelVisibility::Visible);
+        assert_eq!(host.snapshot().active_session_id, initial.active_session_id);
+        assert_eq!(
+            host.snapshot().chat_draft.revision,
+            initial.chat_draft.revision
+        );
+        assert!(!host.port.main_visible());
+        assert!(!host.snapshot().close_confirmation);
+    }
+
+    #[test]
+    fn prepare_chat_panel_rejects_pending_confirmation_and_revoked_state() {
+        let mut pending = TestHost::new();
+        assert!(
+            pending
+                .dispatch(guarded_draft(&pending.snapshot(), "pending confirmation"))
+                .error
+                .is_none()
+        );
+        assert!(pending.close().snapshot.unwrap().close_confirmation);
+        let pending_before = pending.snapshot();
+        assert!(pending.prepare_chat_panel().is_err());
+        assert_eq!(
+            pending.snapshot().active_session_id,
+            pending_before.active_session_id
+        );
+        assert_eq!(
+            pending.snapshot().chat_draft.revision,
+            pending_before.chat_draft.revision
+        );
+        assert!(pending.snapshot().close_confirmation);
+
+        let mut revoked = TestHost::new();
+        assert!(revoked.dispatch(ChatCommand::Revoke).error.is_none());
+        let revoked_before = revoked.snapshot();
+        assert!(revoked.prepare_chat_panel().is_err());
+        assert!(revoked.snapshot().revoked);
+        assert_eq!(revoked.snapshot().revision, revoked_before.revision);
     }
 
     /// 主窗隐藏但聊天面板只是隐藏（hide_chat 路径）时，气泡发送直接成功。
@@ -11808,6 +12081,239 @@ mod tests {
         assert!(
             host.port.material_event_count() > events_before,
             "material state must be republished after menu play"
+        );
+    }
+
+    #[test]
+    fn concurrent_menu_and_main_material_submissions_wait_for_worker_execution_boundary() {
+        let mut host = TestHost::new();
+        let (sender, receiver) = mpsc::sync_channel::<Request>(QUEUE_CAPACITY);
+        let context = host.worker.active_context().unwrap();
+        let material = host.worker.material_host.state();
+        let (started_sender, started_receiver) = mpsc::channel();
+        let started_receiver = Arc::new(Mutex::new(started_receiver));
+        let submitter_started = Arc::clone(&started_receiver);
+        let (release_sender, release_receiver) = mpsc::channel();
+        let release_receiver = Arc::new(Mutex::new(release_receiver));
+        let execution_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hook_count = Arc::clone(&execution_count);
+        host.worker.material_execution_hook = Some(Arc::new(move || {
+            let ordinal = hook_count.fetch_add(1, Ordering::SeqCst);
+            started_sender.send(ordinal).unwrap();
+            if ordinal == 0 {
+                release_receiver.lock().unwrap().recv().unwrap();
+            }
+        }));
+        let first_receive = submit_material_command(
+            &sender,
+            "menu",
+            MaterialCommand::Play {
+                action_id: "idle".into(),
+                expected_resource_generation: material.resource_generation,
+                expected_playback_generation: material.playback_generation,
+            },
+            context.clone(),
+        )
+        .expect("menu play submission path accepts play");
+        let first_request = receiver.recv().expect("menu request entered worker queue");
+        let second_submitter = thread::spawn(move || {
+            assert_eq!(
+                submitter_started
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(2))
+                    .unwrap(),
+                0
+            );
+            let second_receive = submit_material_command(
+                &sender,
+                "main",
+                MaterialCommand::Pause {
+                    expected_resource_generation: material.resource_generation,
+                    expected_playback_generation: material.playback_generation.saturating_add(1),
+                },
+                context,
+            )
+            .expect("main material submission path accepts pause");
+            assert!(
+                submitter_started
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_millis(100))
+                    .is_err(),
+                "second request must not start before the first is released"
+            );
+            release_sender.send(()).unwrap();
+            second_receive
+        });
+
+        host.worker.handle(first_request);
+        assert!(
+            first_receive
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .ok
+        );
+        let second_receive = second_submitter.join().unwrap();
+        let second_request = receiver.recv().expect("main request entered worker queue");
+        host.worker.handle(second_request);
+        assert_eq!(
+            started_receiver
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap(),
+            1
+        );
+        assert!(
+            second_receive
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .ok
+        );
+        assert_eq!(execution_count.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn prototype_theme_rejects_non_main_and_out_of_range_values() {
+        assert!(!prototype_theme_allowed("pet"));
+        assert!(!prototype_theme_allowed("bubble"));
+        assert!(!prototype_theme_allowed("menu"));
+        assert!(prototype_theme_allowed("main"));
+        for (hue, chroma) in [(0, 0.0), (359, 1.6)] {
+            assert!(
+                PrototypeTheme {
+                    hue,
+                    chroma,
+                    mode: PrototypeThemeMode::Dark,
+                }
+                .validate()
+                .is_ok()
+            );
+        }
+
+        assert!(
+            PrototypeTheme {
+                hue: 360,
+                chroma: 1.0,
+                mode: PrototypeThemeMode::Light,
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            PrototypeTheme {
+                hue: 0,
+                chroma: -0.01,
+                mode: PrototypeThemeMode::Light,
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            PrototypeTheme {
+                hue: 359,
+                chroma: 1.6001,
+                mode: PrototypeThemeMode::Dark,
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<PrototypeTheme>(serde_json::json!({
+                "hue": 150,
+                "chroma": 1.0,
+                "mode": "light",
+                "extra": true
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn prototype_theme_state_guard_and_cache_semantics() {
+        assert!(prototype_theme_state_allowed("main"));
+        assert!(prototype_theme_state_allowed("pet"));
+        assert!(prototype_theme_state_allowed("bubble"));
+        assert!(prototype_theme_state_allowed("menu"));
+        assert!(!prototype_theme_state_allowed("installer"));
+
+        // 从未上报时补拉返回默认值；上报与撤权复位都经同一条缓存留底。
+        let cache = ThemeCache::default();
+        assert_eq!(cache.current(), PrototypeTheme::DEFAULT);
+        cache
+            .report(
+                PrototypeTheme {
+                    hue: 258,
+                    chroma: 0.8,
+                    mode: PrototypeThemeMode::Dark,
+                },
+                || Ok::<(), ()>(()),
+            )
+            .unwrap();
+        assert_eq!(
+            cache.current(),
+            PrototypeTheme {
+                hue: 258,
+                chroma: 0.8,
+                mode: PrototypeThemeMode::Dark,
+            }
+        );
+        cache.revoke(|| Ok::<(), ()>(())).unwrap();
+        assert_eq!(cache.current(), PrototypeTheme::DEFAULT);
+    }
+
+    #[test]
+    fn prototype_theme_report_after_revocation_is_rejected_without_event() {
+        let cache = ThemeCache::default();
+        let mut emitted = Vec::new();
+        cache
+            .revoke(|| {
+                emitted.push(PrototypeTheme::DEFAULT);
+                Ok::<(), ()>(())
+            })
+            .unwrap();
+        emitted.clear();
+
+        let result = cache.report(
+            PrototypeTheme {
+                hue: 258,
+                chroma: 0.8,
+                mode: PrototypeThemeMode::Dark,
+            },
+            || {
+                emitted.push(PrototypeTheme {
+                    hue: 258,
+                    chroma: 0.8,
+                    mode: PrototypeThemeMode::Dark,
+                });
+                Ok::<(), ()>(())
+            },
+        );
+
+        assert!(matches!(result, Err(ThemeReportError::Revoked)));
+        assert_eq!(cache.current(), PrototypeTheme::DEFAULT);
+        assert!(emitted.is_empty());
+    }
+
+    #[test]
+    fn successful_revoke_emits_default_theme_for_float_windows() {
+        let mut host = TestHost::new();
+        assert!(host.dispatch(ChatCommand::Revoke).error.is_none());
+        assert_eq!(host.port.themes(), vec![PrototypeTheme::DEFAULT]);
+        assert_eq!(
+            PROTOTYPE_THEME_TARGETS,
+            ["pet", "bubble", "menu"],
+            "theme relay excludes the main window"
+        );
+        let payload = serde_json::to_value(PrototypeTheme::DEFAULT).unwrap();
+        assert_eq!(
+            payload,
+            serde_json::json!({
+                "hue": 150,
+                "chroma": 1.0,
+                "mode": "light"
+            })
         );
     }
 }

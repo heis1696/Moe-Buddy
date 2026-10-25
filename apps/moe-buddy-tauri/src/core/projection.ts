@@ -28,7 +28,7 @@ const STATUS_LABELS: Readonly<Record<string, string>> = {
  */
 const FAILURE_LABELS: Readonly<Record<string, string>> = {
   send_failed: '上一条消息发送失败，未收到伙伴回复。',
-  send_unknown: '上一条消息的结果未知，会话已隔离；请勿重复发送，请重启桌面宿主。',
+  send_unknown: '上一条消息的结果未知，会话已隔离；请勿重复发送，请重启桌面应用。',
   send_cancelled: '上一条消息已取消。',
 };
 
@@ -110,7 +110,7 @@ export function displayActiveBuddyPersona(snapshot: PrototypeSnapshot | null): s
 
 /** 伙伴/档案/人设/模型版本只做展示，不代表前端获得任何权限。 */
 export function buddyRevisionText(buddy: BuddyView | null): string {
-  if (buddy === null) return '未签发伙伴';
+  if (buddy === null) return '待新建伙伴';
   return `档案 r${buddy.profileRevision} · 人设 r${buddy.personaRevision} · 模型 r${buddy.modelRevision}`;
 }
 
@@ -160,7 +160,7 @@ export function transmissionStatusText(allowed: boolean): string {
 export function persistenceHint(snapshot: PrototypeSnapshot | null): string | null {
   if (snapshot === null || snapshot.revoked) return null;
   if (snapshot.persistenceEnabled) return null;
-  return '本地保存不可用：本次模型配置与记忆不会写入磁盘；请修复数据根后重启桌面宿主。';
+  return '本地保存不可用：本次模型配置与记忆不会写入磁盘；请修复数据根后重启桌面应用。';
 }
 
 export function failureText(failure: SnapshotFailure | undefined): string | null {

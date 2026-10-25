@@ -266,22 +266,40 @@ async function main() {
     await cdp.waitFor(`document.querySelector('.context-sidebar .nav-item[aria-current="page"]')?.dataset.page==='chat'`, 5_000, 'chat after confirmed memory discard');
     result.checks.push({ id: 'memory-dirty-navigation-confirm', status: 'passed' });
 
-    await cdp.clickElement('.context-sidebar .nav-item[data-page="presets"]');
-    const modelField = `Array.from(document.querySelectorAll('[data-page-view="presets"] input:not([type="checkbox"]):not([type="password"]),[data-page-view="presets"] textarea')).find(n=>!!(n.offsetWidth||n.offsetHeight||n.getClientRects().length))`;
-    await cdp.clickElement('.context-sidebar .nav-item[data-page="presets"]');
-    await cdp.waitFor(`${modelField} !== undefined`, 5_000, 'model form reopened');
-    assert.ok(await cdp.evaluate(`${modelField} !== undefined`), 'model page has no visible editable field');
+    // v2：模型连接编辑在伙伴·能力页（presets 面板的原子表单）；「API 预设」在
+    // 设置作用域只读展示，不再承担表单断言。跨作用域导航走左轨作用域入口，
+    // 脏原子表单的离开确认沿用「继续编辑/放弃并离开」语义。
+    await cdp.clickElement('.context-sidebar .nav-item[data-page="ability"]');
+    await cdp.waitFor(
+      `document.querySelector('.context-sidebar .nav-item[aria-current="page"]')?.dataset.page==='ability'`
+        + `&&(()=>{const n=document.querySelector('[data-page-view="ability"]');return n&&(${visible.toString()})(n)})()`
+        + `&&document.querySelector('[data-testid="consent-transmission"] button[role="switch"]') !== null`,
+      8_000,
+      'ability page with the atomic model form and consent switch',
+    );
+    const presetSelect = `document.querySelector('[data-page-view="ability"] select.input[data-testid="ability-preset-select"]')`;
+    assert.ok(
+      await cdp.evaluate(`${presetSelect} !== null && !${presetSelect}.disabled`),
+      'ability page does not render the enabled preset binding select.input',
+    );
+    assert.equal(
+      await cdp.evaluate(`document.querySelector('[data-testid="consent-transmission"] button[role="switch"]')?.getAttribute('aria-checked') ?? null`),
+      'false',
+      'transmission consent must render as role=switch with aria-checked state',
+    );
+    const modelField = `document.querySelector('[data-page-view="ability"] form[aria-label="连接与发送许可"] input[type="url"]')`;
     await cdp.typeInto(modelField, 'synthetic unsaved model draft');
-    await cdp.clickElement('.context-sidebar .nav-item[data-page="diagnostics"]');
+    await cdp.clickElement('.rail [data-scope="diag"]');
+    await cdp.waitFor(`document.querySelector('[role="dialog"],[role="alertdialog"]') !== null`, 5_000, 'dirty ability form leave confirmation');
     const modelGuard = await cdp.evaluate(`(()=>{const d=document.querySelector('[role="dialog"],[role="alertdialog"]');return {text:d?.innerText??'',buttons:[...(d?.querySelectorAll('button')??[])].map(n=>n.textContent.trim())}})()`);
     assert.ok(modelGuard.text && modelGuard.buttons.includes('继续编辑') && modelGuard.buttons.includes('放弃并离开'), 'dirty model navigation did not offer cancel and discard');
     await cdp.clickElement(`Array.from(document.querySelectorAll('[role="dialog"] button,[role="alertdialog"] button')).find(n=>n.textContent.trim()==='继续编辑')`);
-    await cdp.waitFor(`document.querySelector('.context-sidebar .nav-item[aria-current="page"]')?.dataset.page==='model'`, 5_000, 'model retained after continue editing');
+    await cdp.waitFor(`document.querySelector('.context-sidebar .nav-item[aria-current="page"]')?.dataset.page==='ability'`, 5_000, 'ability retained after continue editing');
     assert.equal(await cdp.evaluate(`${modelField}?.value ?? null`), 'synthetic unsaved model draft', 'canceling model navigation lost draft');
-    await cdp.clickElement('.context-sidebar .nav-item[data-page="diagnostics"]');
+    await cdp.clickElement('.rail [data-scope="diag"]');
     await cdp.clickElement(`Array.from(document.querySelectorAll('[role="dialog"] button,[role="alertdialog"] button')).find(n=>n.textContent.trim()==='放弃并离开')`);
     await cdp.waitFor(`document.querySelector('.context-sidebar .nav-item[aria-current="page"]')?.dataset.page==='diagnostics'`, 5_000, 'diagnostics after confirmed model discard');
-    result.checks.push({ id: 'model-dirty-navigation-cancel-and-confirm', status: 'passed', evidence: { dialog: modelGuard.text, draftRetainedOnCancel: true } });
+    result.checks.push({ id: 'model-dirty-navigation-cancel-and-confirm', status: 'passed', evidence: { dialog: modelGuard.text, draftRetainedOnCancel: true, form: 'ability-page-atomic-form' } });
 
     const alerts = await cdp.evaluate(`(()=>{const shown=n=>!!n&&(n.offsetWidth||n.offsetHeight||n.getClientRects().length);return [...document.querySelectorAll('[role="alert"]')].filter(shown).map(n=>n.innerText.trim()).filter(Boolean)})()`);
     assert.deepEqual(alerts, [], 'global error alert is unexpectedly visible');

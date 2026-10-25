@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
-import { renderCatFrame } from '../core/catFrame';
+import { parseComputedColor, renderCatFrame, type CatFramePalette } from '../core/catFrame';
 import { attachMaskFrame, buildHitMask, emptyHitMaskGrid } from '../core/hitMask';
 import { releaseListeners, type Unlisten } from '../core/listeners';
 import {
@@ -23,6 +23,8 @@ import {
   invokeWindowCommand,
   listenFrameEvents,
   listenHitMaskErrorEvents,
+  listenThemeEvents,
+  pullThemeState,
   requestFrame,
   requestMaterialPixels,
   setHitMask,
@@ -65,7 +67,7 @@ let disposed = false;
 let unlisteners: Unlisten[] = [];
 const maskQueue = createMaskQueue();
 /**
- * 宿主帧描述是唯一时间来源；本组件不持有计时器、不按 GIF/CSS 自行推进。
+ * 帧描述是唯一时间来源；本组件不持有计时器、不按 GIF/CSS 自行推进。
  * 取帧门保证最多一个在途请求与一个最新待处理描述。
  */
 const frameGate = new PetFrameRequestGate({
@@ -85,7 +87,7 @@ function createMaskQueue(): MaskSyncQueue {
         maskError.value = null;
         return;
       }
-      // 安装失败只保留固定安全提示，不显示宿主原始错误。
+      // 安装失败只保留固定安全提示，不显示底层原始错误。
       maskError.value = '宠物命中区域安装失败，请重启 Moe Buddy。';
     },
   });
@@ -215,7 +217,7 @@ function renderBuiltin(descriptor: MaterialFrameDescriptor): void {
    * Canvas 等比放大。若按显示 backing 生成源帧，320×320@DPR4 会在替换瞬间同时
    * 持有新旧 1024×1024 源与显示 Canvas，峰值超过 16MiB 呈现预算。
    */
-  const raster = renderCatFrame(descriptor.width, descriptor.height, descriptor.frameIndex);
+  const raster = renderCatFrame(descriptor.width, descriptor.height, descriptor.frameIndex, readPetPalette());
   const source = rgbaFrameFromBuiltin(raster);
   const canvas = canvasForRgba(source);
   if (canvas === null) {
@@ -246,7 +248,7 @@ function applyPackageFrame(
   }
   const rgba = rgbaFrameFromBinary(payload, descriptor.width, descriptor.height);
   if (rgba === null) {
-    frameError.value = '桌面宿主返回的素材帧尺寸或字节数不匹配。';
+    frameError.value = '素材帧尺寸或字节数不匹配。';
     return;
   }
   if (!ensureDisplayCanvas()) return;
@@ -341,6 +343,46 @@ async function startHitMaskErrorProtocol(): Promise<void> {
   }
 }
 
+/**
+ * 内置帧主色读根节点计算后的 --pet-body/--pet-line（主题事件已先写入 html）。
+ * 令牌缺失、无法解析或宿主组件测试沙箱没有 getComputedStyle 时回退内置配色。
+ */
+function readPetPalette(): CatFramePalette | undefined {
+  if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') return undefined;
+  const style = getComputedStyle(document.documentElement);
+  const body = parseComputedColor(style.getPropertyValue('--pet-body'));
+  const line = parseComputedColor(style.getPropertyValue('--pet-line'));
+  return body === null || line === null ? undefined : { body, line };
+}
+
+/** 跨窗主题：事件到达即写 html[data-theme] 与 --h/--cm；内置帧按新令牌重绘。 */
+let themeProtocolRetried = false;
+async function startThemeProtocol(): Promise<void> {
+  try {
+    const unlisten = await listenThemeEvents((payload) => {
+      if (disposed || payload === null) return;
+      const active = frame.value;
+      // 只有内置形象受令牌影响；素材包帧自带像素，不重绘。
+      if (active === null || active.source !== 'builtin') return;
+      renderBuiltin(active);
+    });
+    if (disposed) {
+      await releaseListeners([unlisten]);
+      return;
+    }
+    unlisteners.push(unlisten);
+    // 装载晚于主窗首份上报时补拉宿主缓存的当前主题，消除订阅竞态。
+    if (!disposed) await pullThemeState();
+  } catch {
+    // 主题通道不可用时保持令牌基准外观；监听注册单次失败按一次有界重试，
+    // 不让启动期 IPC 抖动让本窗永久停留在默认配色。
+    if (!themeProtocolRetried && !disposed) {
+      themeProtocolRetried = true;
+      setTimeout(() => { void startThemeProtocol(); }, 1_000);
+    }
+  }
+}
+
 function watchDpr(): void {
   dprCleanup?.();
   dprCleanup = null;
@@ -389,7 +431,7 @@ async function openBubble(): Promise<void> {
   }
 }
 
-/** 右键/Shift+F10 打开菜单；带鼠标锚点时宿主以光标位置定位，否则用窗口右上角。 */
+/** 右键/Shift+F10 打开菜单；带鼠标锚点时以光标位置定位，否则用窗口右上角。 */
 async function openMenu(anchor?: { x: number; y: number }): Promise<void> {
   try {
     await invokeWindowCommand('open_menu', undefined, anchor ? { anchor } : undefined);
@@ -477,7 +519,7 @@ function onKeydown(event: KeyboardEvent): void {
   }
   if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
     event.preventDefault();
-    // 键盘触发没有鼠标位置：宿主以宠物窗右上角为锚点。
+    // 键盘触发没有鼠标位置：以宠物窗右上角为锚点。
     void openMenu();
   }
 }
@@ -496,6 +538,7 @@ onMounted(() => {
   }
   void startFrameProtocol();
   void startHitMaskErrorProtocol();
+  void startThemeProtocol();
 });
 
 onBeforeUnmount(() => {
@@ -567,8 +610,9 @@ onBeforeUnmount(() => {
 }
 
 /*
- * 宿主用 canvas 的 alpha 轮廓裁剪宠物窗口；错误条必须落在猫身不透明区域内，
+ * 窗口用 canvas 的 alpha 轮廓裁剪宠物窗口；错误条必须落在猫身不透明区域内，
  * 否则掩码安装失败等提示会被窗口区域直接裁掉。这里锚定在头部中心（猫身坐标约 0.42）。
+ * 本体配色接主题令牌，不再写死深浅色。
  */
 .pet-error {
   position: absolute;
@@ -579,13 +623,13 @@ onBeforeUnmount(() => {
   margin: 0;
   padding: 3px 8px;
   overflow: hidden;
-  color: #7a3d32;
+  color: var(--pet-line);
   font-size: clamp(9px, 3.2vmin, 12px);
   line-height: 1.4;
   text-overflow: ellipsis;
   white-space: nowrap;
   pointer-events: none;
-  background: rgba(247, 235, 230, 0.92);
+  background: color-mix(in oklch, var(--pet-body) 92%, transparent);
   border-radius: 999px;
   transform: translate(-50%, -50%);
 }

@@ -610,7 +610,7 @@ test('动作页：状态绑定区只读，空态提供打开动画工作台入�
   assert.match(template, /打开动画工作台/);
   assert.match(template, /只读/);
   assert.match(template, /data-motion-action=/, '片段卡片必须可寻址');
-  assert.match(template, /阶段与单片段帧数待素材投影扩展/, '不得虚构未提供的片段数据');
+  assert.match(template, /片段分段与帧数暂未提供/, '不得虚构未提供的片段数据');
   const empty = motionComponent(materialState({ actions: [], actionId: null, status: 'stopped', source: 'empty', frameCount: 0 }));
   empty.instance.mount();
   return empty.instance.flush().then(async () => {

@@ -48,6 +48,29 @@ export const THEME_AUTO_CHROMA_MIN = 0.35;
 export const THEME_AUTO_CHROMA_MAX = 1.2;
 export const THEME_ACHROMATIC_CHROMA = 0.15;
 
+/**
+ * 伙伴缺省主题的浓淡区间（领队裁定 4）：形制保留 buddyId FNV 派生的色相，
+ * 浓淡由色相在上述中段取值，稳定且落在 0.6–0.9。
+ */
+export const THEME_DEFAULT_CHROMA_MIN = 0.6;
+export const THEME_DEFAULT_CHROMA_MAX = 0.9;
+
+/** 跨窗主题事件只接受这三种深浅色取值。 */
+export const THEME_MODES = ['light', 'dark'] as const;
+export type ThemeMode = (typeof THEME_MODES)[number];
+
+/** 跨窗主题事件的字段白名单：只有色相、浓淡与深浅色，不携带身份或正文。 */
+export const THEME_EVENT_KEYS = ['hue', 'chroma', 'mode'] as const;
+
+export interface ThemeEventPayload {
+  hue: number;
+  chroma: number;
+  mode: ThemeMode;
+}
+
+/** 事件的复位值：与 tokens.css 的 :root 基准一致，撤权时下发即回到基准外观。 */
+export const THEME_EVENT_DEFAULT: ThemeEventPayload = { hue: 150, chroma: 1, mode: 'light' };
+
 /** 自动取色只统计不透明度足够的像素。 */
 const THEME_SAMPLE_MIN_ALPHA = 128;
 /** 饱和度低于该值的像素视为无彩色，不参与色相平均。 */
@@ -224,6 +247,37 @@ function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): 
   return actual.length === expected.length && actual.every((key, index) => key === expected[index]);
 }
 
+/**
+ * 跨窗主题事件的唯一校验入口：逐字段白名单，范围与主题颜色组完全一致。
+ * 未知字段、缺字段、越界值或缺模式一律整条丢弃，不做宽松兼容。
+ */
+export function parseThemeEvent(value: unknown): ThemeEventPayload | null {
+  if (!isRecord(value) || !hasExactKeys(value, THEME_EVENT_KEYS)) return null;
+  if (!isSafeInteger(value.hue) || !inRange(value.hue, 0, THEME_HUE_MAX)) return null;
+  if (!isFiniteNumber(value.chroma) || !inRange(value.chroma, 0, THEME_CHROMA_MAX)) return null;
+  if (value.mode !== 'light' && value.mode !== 'dark') return null;
+  return { hue: value.hue, chroma: value.chroma, mode: value.mode };
+}
+
+/** 复位判定：撤权时下发这组基准值，接收方据此回到基准外观。 */
+export function themeEventIsDefault(payload: ThemeEventPayload): boolean {
+  return (
+    payload.hue === THEME_EVENT_DEFAULT.hue &&
+    payload.chroma === THEME_EVENT_DEFAULT.chroma &&
+    payload.mode === THEME_EVENT_DEFAULT.mode
+  );
+}
+
+/**
+ * 主题事件映射到 `.themed` 容器的内联变量；复位值返回空对象，
+ * 让令牌文件的基准值重新生效。深浅色由 html[data-theme] 决定。
+ */
+export function themeEventCssVars(payload: ThemeEventPayload): Record<string, string> {
+  if (themeEventIsDefault(payload)) return {};
+  const chroma = Math.round(payload.chroma * 1000) / 1000;
+  return { '--h': String(payload.hue), '--cm': String(chroma) };
+}
+
 /** 校验已反序列化的主题对象；文本形态请用 validateThemeText。 */
 export function validateThemeObject(value: unknown): ThemeValidation {
   if (!isRecord(value)) return reject(null, '主题必须是一个 JSON 对象');
@@ -302,7 +356,7 @@ export function themeRoundTrips(theme: BuddyTheme): boolean {
   return validated.ok && JSON.stringify(validated.theme) === JSON.stringify(theme);
 }
 
-/** 伙伴主题缺省值：色相由稳定实例 ID 派生，其余取预览基准值。 */
+/** 伙伴主题缺省值：色相由稳定实例 ID 派生，浓淡按色相落在 0.6–0.9 区间。 */
 export function defaultHueForBuddy(buddyId: string): number {
   let hash = 0x811c9dc5;
   for (let index = 0; index < buddyId.length; index += 1) {
@@ -312,13 +366,24 @@ export function defaultHueForBuddy(buddyId: string): number {
   return hash % 360;
 }
 
+/**
+ * 缺省浓淡由色相派生：同一伙伴稳定，取值上限 0.89，整体落在裁定的 0.6–0.9。
+ * 区间上限留 0.01 余量，保证浮点往返后仍严格满足 `<= 0.9`。
+ */
+export function defaultChromaForHue(hue: number): number {
+  const bounded = Math.abs(Math.trunc(hue)) % 360;
+  const derived = THEME_DEFAULT_CHROMA_MIN + (bounded % 30) / 100;
+  return Math.round(Math.min(THEME_DEFAULT_CHROMA_MAX, derived) * 1000) / 1000;
+}
+
 export function defaultThemeForBuddy(buddyId: string, buddyLabel: string): BuddyTheme {
   const label = buddyLabel.trim().length > 0 ? buddyLabel.trim() : '伙伴';
   const name = `${label} 的主题`.slice(0, THEME_NAME_MAX_SCALARS);
+  const hue = defaultHueForBuddy(buddyId);
   return {
     $schema: THEME_SCHEMA,
     name,
-    color: { mode: 'auto', hue: defaultHueForBuddy(buddyId), chroma: 1 },
+    color: { mode: 'auto', hue, chroma: defaultChromaForHue(hue) },
     shape: { radius: 14, density: 'comfortable' },
     bubble: { tail: 'soft', maxRecent: 3 },
     osd: { header: ['name', 'preset', 'status', 'paused'] },
@@ -332,6 +397,84 @@ export function defaultThemeForBuddy(buddyId: string, buddyLabel: string): Buddy
 export function themeCssVars(theme: BuddyTheme): Record<string, string> {
   const chroma = Math.round(theme.color.chroma * 1000) / 1000;
   return { '--h': String(theme.color.hue), '--cm': String(chroma) };
+}
+
+/** sRGB 三通道（0–1）与 WCAG 相对亮度/对比度计算；测试用同一实现出证据。 */
+export interface SrgbColor {
+  r: number;
+  g: number;
+  b: number;
+}
+
+/**
+ * OKLCH → sRGB。参考实现走 OKLab → 线性 sRGB → Gamma 编码；
+ * 越界分量按 sRGB 色域裁剪（不做色相保持映射），与浏览器渲染的近似一致。
+ */
+export function oklchToSrgb(lightness: number, chroma: number, hue: number): SrgbColor {
+  const radians = (hue * Math.PI) / 180;
+  const a = chroma * Math.cos(radians);
+  const b = chroma * Math.sin(radians);
+  const lRoot = lightness + 0.3963377774 * a + 0.2158037573 * b;
+  const mRoot = lightness - 0.1055613458 * a - 0.0638541728 * b;
+  const sRoot = lightness - 0.0894841775 * a - 1.291485548 * b;
+  const l = lRoot * lRoot * lRoot;
+  const m = mRoot * mRoot * mRoot;
+  const s = sRoot * sRoot * sRoot;
+  const linear = [
+    4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+    -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+    -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s,
+  ];
+  const encode = (value: number): number => {
+    const clamped = Math.min(1, Math.max(0, value));
+    return clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * clamped ** (1 / 2.4) - 0.055;
+  };
+  return { r: encode(linear[0]), g: encode(linear[1]), b: encode(linear[2]) };
+}
+
+/** WCAG 2.x 相对亮度（输入已 Gamma 编码的 sRGB 分量）。 */
+export function relativeLuminance(color: SrgbColor): number {
+  const linearize = (value: number): number => {
+    const clamped = Math.min(1, Math.max(0, value));
+    return clamped <= 0.04045 ? clamped / 12.92 : ((clamped + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * linearize(color.r) + 0.7152 * linearize(color.g) + 0.0722 * linearize(color.b);
+}
+
+/** WCAG 对比度：(较亮 + 0.05) / (较暗 + 0.05)，取值 1–21。 */
+export function contrastRatio(first: SrgbColor, second: SrgbColor): number {
+  const firstLuminance = relativeLuminance(first);
+  const secondLuminance = relativeLuminance(second);
+  const lighter = Math.max(firstLuminance, secondLuminance);
+  const darker = Math.min(firstLuminance, secondLuminance);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+/** 正文与主按钮文字的对比度读数；令牌公式与 tokens.css 同源。 */
+export interface ThemeContrastReadout {
+  bodyText: number;
+  primaryButtonText: number;
+}
+
+/**
+ * 浅/深色下正文（--ink on --bg）与主按钮文字（--on-accent on --accent）的
+ * 对比度读数。`--accent` 的浓淡按 `calc(0.095 * var(--cm))` / `calc(0.1 * var(--cm))`
+ * 计算，与令牌文件一致；裁定 4 要求两者都 ≥ 4.5:1。
+ */
+export function themeContrastReadout(
+  hue: number,
+  chroma: number,
+  mode: ThemeMode,
+): ThemeContrastReadout {
+  const bodyText =
+    mode === 'light'
+      ? contrastRatio(oklchToSrgb(0.26, 0.018, hue), oklchToSrgb(0.985, 0.005, hue))
+      : contrastRatio(oklchToSrgb(0.93, 0.01, hue), oklchToSrgb(0.205, 0.01, hue));
+  const primaryButtonText =
+    mode === 'light'
+      ? contrastRatio(oklchToSrgb(0.99, 0.01, hue), oklchToSrgb(0.53, 0.095 * chroma, hue))
+      : contrastRatio(oklchToSrgb(0.2, 0.03, hue), oklchToSrgb(0.74, 0.1 * chroma, hue));
+  return { bodyText, primaryButtonText };
 }
 
 /**

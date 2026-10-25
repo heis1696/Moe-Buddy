@@ -62,7 +62,7 @@ export function useBuddyRegistry(link: MainViewLink): void {
       },
       () => {
         if (!link.disposed && link.snapshots.current?.revoked !== true) {
-          link.setError('管理编辑状态未能确认同步，退出保护仍待宿主确认。', null);
+          link.setError('管理编辑状态未能确认同步，退出保护仍待确认。', null);
         }
       },
       () => {
@@ -145,11 +145,11 @@ export function useBuddyRegistry(link: MainViewLink): void {
    */
   const baseBuddyBlockReason = computed<string | null>(() => {
     if (link.connectionState.value !== 'ready' || link.snapshot.value === null) {
-      return '尚未连接桌面宿主。';
+      return '尚未连接桌面应用。';
     }
     if (link.revoked.value) return '授权已撤回，没有可用的伙伴注册表。';
     if (!link.buddyCatalogAvailable.value) {
-      return '桌面宿主尚未提供伙伴注册表与选择修订，无法安全创建、切换或改名伙伴。';
+      return '应用尚未提供伙伴注册表与选择状态，无法安全创建、切换或改名伙伴。';
     }
     if (link.closeConfirmation.value || link.managementExitConfirmation.value !== null) {
       return '关闭/退出确认处理中，暂不能变更伙伴。';
@@ -158,7 +158,7 @@ export function useBuddyRegistry(link: MainViewLink): void {
     if (link.busy.value) return '当前有未完成的操作，暂不能变更伙伴。';
     if (link.panelBusy.value) return '管理面板操作尚未确认，暂不能变更伙伴。';
     if (link.sessionSendingInFlight.value) {
-      return '当前会话仍有在途发送，宿主未确认结束，暂不能变更伙伴。';
+      return '当前会话仍有在途发送，尚未确认结束，暂不能变更伙伴。';
     }
     if (link.globalUnknown.value) {
       return `存在未确认的${link.unknownOperationLabel.value ?? '全局副作用'}操作；变更伙伴不能解除记忆、配置、存储、撤权等未知锁。`;
@@ -178,13 +178,13 @@ export function useBuddyRegistry(link: MainViewLink): void {
     if (intent.dirty) {
       const sync = managementSync.value;
       if (!sync.dirty || sync.kind !== kind) {
-        return '伙伴表单尚未同步到桌面宿主，暂不能保存。';
+        return '伙伴表单尚未同步，暂不能保存。';
       }
       if (!sync.synced) {
-        return '伙伴表单的退出保护状态尚未同步到桌面宿主，暂不能保存。';
+        return '伙伴表单的退出保护状态尚未同步，暂不能保存。';
       }
     } else if (managementSync.value.dirty) {
-      return '存在尚未确认的管理草稿状态；请先重新读取宿主状态。';
+      return '存在尚未确认的管理草稿状态；请先重新读取最新状态。';
     }
     return null;
   }
@@ -200,7 +200,7 @@ export function useBuddyRegistry(link: MainViewLink): void {
       return '管理面板或伙伴表单有未保存编辑或尚未确认的编辑状态；请先保存或显式放弃后再变更伙伴。';
     }
     if (!managementSync.value.synced) {
-      return '管理编辑状态尚未同步到桌面宿主，暂不能变更伙伴。';
+      return '管理编辑状态尚未同步，暂不能变更伙伴。';
     }
     return null;
   });
@@ -212,7 +212,7 @@ export function useBuddyRegistry(link: MainViewLink): void {
     const form = buddyFormBlockReason('buddy_create');
     if (form !== null) return form;
     if (link.buddies.value.length >= BUDDY_REGISTRY_MAX) {
-      return `首批最多 ${BUDDY_REGISTRY_MAX} 个伙伴；本阶段不提供删除入口。`;
+      return `首批最多 ${BUDDY_REGISTRY_MAX} 个伙伴；暂不提供删除入口。`;
     }
     return null;
   });
@@ -221,7 +221,7 @@ export function useBuddyRegistry(link: MainViewLink): void {
   const renameBuddyBlockReason = computed<string | null>(() => {
     const base = baseBuddyBlockReason.value;
     if (base !== null) return base;
-    if (link.activeBuddy.value === null) return '宿主未签发活动伙伴，无法改名。';
+    if (link.activeBuddy.value === null) return '尚未确认活动伙伴，无法改名。';
     return buddyFormBlockReason('buddy_rename');
   });
 
@@ -260,16 +260,16 @@ export function useBuddyRegistry(link: MainViewLink): void {
     if (catalog === null) return null;
     if (operation === 'create_buddy' || operation === 'switch_buddy') {
       if (catalog.activeBuddyId === null) {
-        return '桌面宿主未签发活动伙伴，未确认本次操作。';
+        return '应用未返回活动伙伴，未确认本次操作。';
       }
       if (operation === 'create_buddy' && catalog.activeBuddyId === previousBuddyId) {
-        return '桌面宿主未切换到新伙伴，未确认本次新建。';
+        return '应用未切换到新伙伴，未确认本次新建。';
       }
       if (operation === 'switch_buddy' && catalog.activeBuddyId !== targetId) {
-        return '桌面宿主未切换到所选伙伴，请重新读取状态后再操作。';
+        return '应用未切换到所选伙伴，请重新读取状态后再操作。';
       }
       if (catalog.buddiesRevision <= previousRevision) {
-        return '伙伴选择修订未推进，未确认本次操作。';
+        return '伙伴列表未更新，未确认本次操作。';
       }
       return null;
     }
@@ -278,13 +278,13 @@ export function useBuddyRegistry(link: MainViewLink): void {
     }
     const target = catalog.buddies.find((buddy) => buddy.id === targetId);
     if (target === undefined) {
-      return '桌面宿主未返回被改名的伙伴，请重新读取状态。';
+      return '应用未返回被改名的伙伴，请重新读取状态。';
     }
     if (previousProfileRevision !== null && target.profileRevision <= previousProfileRevision) {
       return '伙伴档案版本未推进，未确认本次改名。';
     }
     if (catalog.buddiesRevision <= previousRevision) {
-      return '伙伴选择修订未推进，未确认本次改名。';
+      return '伙伴列表未更新，未确认本次改名。';
     }
     return null;
   }
@@ -460,7 +460,7 @@ export function useBuddyRegistry(link: MainViewLink): void {
     const desired = managementDraftIntent.value;
     if (desired.dirty) {
       if (!link.managementDraftSync.record(desired.dirty, desired.kind, link.buddyTarget)) {
-        link.setError('更新后的伙伴表单无法重新登记退出保护；请重新读取宿主状态后再保存。', null);
+        link.setError('更新后的伙伴表单无法重新登记退出保护；请重新读取最新状态后再保存。', null);
       }
     }
     link.lastManagementDraftSignal = managementDraftSignal.value;
@@ -647,7 +647,7 @@ export function useBuddyRegistry(link: MainViewLink): void {
       const synced = await link.flushLatestDraft(link.draft.value);
       if (link.disposed) return false;
       if (!synced) {
-        link.setError('草稿尚未同步到桌面宿主，本次伙伴操作已取消；草稿已保留。', null);
+        link.setError('草稿尚未同步，本次伙伴操作已取消；草稿已保留。', null);
         return false;
       }
     }
@@ -662,7 +662,7 @@ export function useBuddyRegistry(link: MainViewLink): void {
     }
     // 管理编辑状态也必须已确认同步；界面不能用未保存编辑绕过退出保护。
     if (!(await link.managementDraftSync.flush())) {
-      if (!link.disposed) link.setError('管理编辑状态尚未同步到桌面宿主，本次伙伴操作已取消。', null);
+      if (!link.disposed) link.setError('管理编辑状态尚未同步，本次伙伴操作已取消。', null);
       return false;
     }
     if (link.disposed) return false;
@@ -777,7 +777,7 @@ export function useBuddyRegistry(link: MainViewLink): void {
             commitment.newerEdits
               ? '保存回包到达前出现了新的表单编辑；本次只确认已提交版本，新编辑仍受退出保护。'
               : matched
-                ? '保存结果已读取，但宿主尚未确认消费本次表单草稿；表单已保留以防未保存正文丢失。'
+                ? '保存结果已读取，但应用尚未确认保存本次表单草稿；表单已保留以防未保存正文丢失。'
                 : '保存结果未包含匹配的成功回执；表单已保留，未确认本次保存。',
             link.snapshots.current?.revision ?? null,
           );
@@ -802,7 +802,7 @@ export function useBuddyRegistry(link: MainViewLink): void {
             link.setError(
               commitment.newerEdits
                 ? '保存已确认，但回包前出现了新的表单编辑；新编辑仍受退出保护。'
-                : '保存已确认，但回包丢失且宿主尚未确认消费表单草稿；表单已保留。',
+                : '保存已确认，但回包丢失且应用尚未确认保存表单草稿；表单已保留。',
               link.snapshots.current?.revision ?? null,
             );
             return false;
@@ -961,12 +961,12 @@ export function useBuddyRegistry(link: MainViewLink): void {
   async function switchToBuddy(id: string): Promise<void> {
     if (id === link.activeBuddyId.value) return;
     if (!isSafeBuddyId(id)) {
-      buddyError.value = '该伙伴不在宿主签发的注册表中，请重新读取状态。';
+      buddyError.value = '该伙伴不在当前伙伴列表中，请重新读取状态。';
       return;
     }
     const target = link.buddies.value.find((buddy) => buddy.id === id);
     if (target === undefined) {
-      buddyError.value = '该伙伴不在宿主签发的注册表中，请重新读取状态。';
+      buddyError.value = '该伙伴不在当前伙伴列表中，请重新读取状态。';
       return;
     }
     // 切换前不预先关闭表单；未保存编辑由共同前置拒绝并原样保留。

@@ -65,8 +65,8 @@ defineExpose({
   >
     <header class="page-heading">
       <div>
-        <h1 id="page-diagnostics-title">看看运行情况</h1>
-        <p>需要排查问题时，在这里查看获准展示的事件。</p>
+        <h1 id="page-diagnostics-title">运行诊断</h1>
+        <p>只显示已获授权的有界事件。「完成」与「已写入」分开呈现。</p>
       </div>
       <div class="heading-actions">
         <BaseButton
@@ -92,7 +92,7 @@ defineExpose({
       <section v-if="activePanel === 'diagnostics'" class="panel-shell" aria-label="运行诊断">
         <p v-if="panelNotice" class="panel-message" role="status">{{ panelNotice }}</p>
         <div class="panel-body">
-          <p class="panel-note">只展示宿主授权的有界诊断；Gap 由宿主提示显式说明。流程完成与消息实际写入分别呈现。</p>
+          <p class="panel-note">只展示已获授权的有界诊断；缺失区段会显式说明。流程完成与消息实际写入分别呈现。</p>
           <EmptyState v-if="diagnostics.length === 0" title="还没有可展示的诊断事件">
             <p>本次运行暂无获准展示的事件；聊过几句或点「刷新诊断」后再来看看。</p>
           </EmptyState>
@@ -134,7 +134,7 @@ defineExpose({
         </div>
       </section>
       <p v-else class="muted panel-closed-hint">
-        运行诊断面板尚未打开；从侧栏重新进入「运行诊断」即可恢复。
+        运行诊断面板未打开；从侧栏重新进入「运行诊断」即可恢复。
       </p>
     </div>
   </section>

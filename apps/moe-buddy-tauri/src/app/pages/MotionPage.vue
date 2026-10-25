@@ -115,7 +115,7 @@ async function refreshState(): Promise<void> {
     const current = await requestMaterialState();
     if (!disposed) applyState(current);
   } catch {
-    if (!disposed) notice.value = '无法读取素材状态，请从桌面宿主重试。';
+    if (!disposed) notice.value = '无法读取素材状态，请从桌面应用重试。';
   }
 }
 
@@ -144,7 +144,7 @@ async function send(command: MaterialCommand): Promise<boolean> {
     if (disposed || activeCommandToken !== token) return false;
     applyState(reply.state);
     if (!reply.ok && activeCommandToken === token) {
-      notice.value = reply.error?.message ?? '桌面宿主拒绝了本次素材命令。';
+      notice.value = reply.error?.message ?? '桌面应用拒绝了本次素材命令。';
     }
     return reply.ok;
   } catch {
@@ -232,8 +232,8 @@ onBeforeUnmount(() => {
   >
     <header class="page-heading">
       <div>
-        <h1 id="page-motion-title">动作与状态绑定</h1>
-        <p>当前素材的片段，以及它们现在的播放状态。</p>
+        <h1 id="page-motion-title">动作</h1>
+        <p>当前伙伴的动作片段，以及它们和状态的绑定。复杂的组合与转换在动画工作台里编排。</p>
       </div>
       <div class="heading-actions">
         <BaseButton variant="quiet" @click="emit('openStudio')">
@@ -246,15 +246,14 @@ onBeforeUnmount(() => {
     </header>
     <div class="page-content">
       <BaseCard as="section" class="motion-card">
-        <div class="section-title">
-          <div>
-            <h2>片段</h2>
-            <p>{{ packLine }}<template v-if="countLine"> · {{ countLine }}</template></p>
-          </div>
+        <template #head>
+          <h3>片段</h3>
+          <span class="panel-note">{{ packLine }}<template v-if="countLine"> · {{ countLine }}</template></span>
+          <span class="sp"></span>
           <BasePill :tone="state?.status === 'playing' ? 'accent' : 'neutral'">
             {{ state === null ? '状态未知' : STATUS_LABELS[state.status] }}
           </BasePill>
-        </div>
+        </template>
         <p v-if="materialBlockReason" class="motion-blocked" role="status">{{ materialBlockReason }}</p>
         <template v-else>
           <div class="motion-controls">
@@ -276,7 +275,7 @@ onBeforeUnmount(() => {
           </div>
           <p v-if="notice" class="motion-blocked" role="alert">{{ notice }}</p>
           <EmptyState v-if="state === null" title="尚未取得素材状态">
-            <p>桌面宿主尚未返回素材投影；刷新后重试。</p>
+            <p>尚未取得素材信息；刷新后重试。</p>
           </EmptyState>
           <EmptyState v-else-if="actions.length === 0" title="当前素材没有可用动作">
             <p>先在「外观与主题」页装入素材包，或恢复内置测试猫。</p>
@@ -299,24 +298,23 @@ onBeforeUnmount(() => {
                   >{{ STATUS_LABELS[state.status] }}</span>
                 </span>
                 <span class="motion-clip-meta">{{ SOURCE_LABELS[state.source] }}</span>
-                <span class="motion-clip-meta muted">阶段与单片段帧数待素材投影扩展</span>
+                <span class="motion-clip-meta muted">片段分段与帧数暂未提供</span>
               </button>
             </li>
           </ul>
           <p class="motion-hint">
-            片段目录来自当前素材投影；单片段的阶段与帧数超出冻结契约，本页不虚构。加载、卸载与恢复内置形象在「外观与主题」页。
+            片段目录来自当前素材状态；单片段的分段与帧数暂未提供，本页不虚构。加载、卸载与恢复内置形象在「外观与主题」页。
           </p>
         </template>
       </BaseCard>
 
       <BaseCard as="section" class="motion-card">
-        <div class="section-title">
-          <div>
-            <h2>状态绑定</h2>
-            <p>一个状态可以组合多个片段与阶段；编排将在动画工作台开放。</p>
-          </div>
+        <template #head>
+          <h3>状态绑定</h3>
+          <span class="panel-note">一个状态可以组合多个片段；编排将在动画工作台开放</span>
+          <span class="sp"></span>
           <BasePill tone="neutral">只读</BasePill>
-        </div>
+        </template>
         <div v-if="playingAction !== null" class="motion-binding" data-testid="motion-binding">
           <span class="motion-binding-label">当前生效绑定</span>
           <span class="motion-binding-value">
@@ -324,7 +322,7 @@ onBeforeUnmount(() => {
           </span>
         </div>
         <EmptyState v-else title="暂无生效绑定">
-          <p>当前素材没有正在播放的片段；状态到动作的绑定编辑需动画工作台（A3 阶段）。</p>
+          <p>当前素材没有正在播放的片段；状态到动作的绑定编辑将在动画工作台开放。</p>
           <div class="empty-actions">
             <BaseButton variant="quiet" @click="emit('openStudio')">打开动画工作台</BaseButton>
           </div>
@@ -335,11 +333,6 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.motion-card {
-  display: grid;
-  gap: 12px;
-}
-
 .motion-controls {
   display: flex;
   flex-wrap: wrap;

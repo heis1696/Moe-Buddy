@@ -676,12 +676,12 @@ test('无伙伴注册表时创建/切换不可用，命令上下文为显式空�
     instance.calls.length = 0;
     await instance.api.switchToBuddy('b-missing');
     assert.equal(instance.calls.length, 0);
-    assert.match(instance.api.buddyError.value, /不在宿主签发的注册表/);
+    assert.match(instance.api.buddyError.value, /不在当前伙伴列表中/);
     // 空串哨兵不是可用伙伴 ID，不能成为业务目标或发送上下文。
     await instance.api.switchToBuddy('');
     assert.equal(instance.calls.length, 0);
     assert.equal(instance.api.canSend.value, false);
-    assert.match(instance.api.sendBlockade.value, /空哨兵|未签发/);
+    assert.match(instance.api.sendBlockade.value, /尚无可用的伙伴身份/);
   } finally {
     instance.unmount();
   }

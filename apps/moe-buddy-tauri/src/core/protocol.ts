@@ -23,6 +23,11 @@ export const IPC = {
   menuOpenEvent: 'prototype://menu',
   mainNavigateEvent: 'prototype://navigate',
   bubbleOpeningEvent: 'prototype://bubble-opening',
+  /** 跨窗主题：只接受 main 上报，由桌面端定向转发给 pet/bubble/menu。 */
+  theme: 'prototype_theme',
+  themeEvent: 'prototype://theme',
+  /** 浮窗装载晚于首份事件时的主题补拉；返回宿主缓存的最近一次生效主题。 */
+  themeState: 'prototype_theme_state',
 } as const;
 
 export const WINDOW_COMMANDS = [

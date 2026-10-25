@@ -22,6 +22,8 @@ defineProps<{
   externalTransmissionAllowed: boolean;
   newSessionBlockReason: string | null;
   sessionCatalogAvailable: boolean;
+  /** 当前伙伴显示名；空态「和{名字}聊聊吧」使用。 */
+  buddyName: string | null;
 }>();
 
 const emit = defineEmits<{
@@ -107,10 +109,11 @@ defineExpose({ scrollToBottom, focusComposer });
     </div>
     <template v-else>
       <div ref="messagesEl" class="messages" aria-live="polite">
-        <EmptyState v-if="messages.length === 0" title="还没有消息">
-          <p>这里只展示桌面宿主返回的内容，前端不会模拟回复。</p>
-          <p>Enter 发送，Shift+Enter 换行。</p>
-        </EmptyState>
+        <div v-if="messages.length === 0" class="chat-empty" data-testid="chat-empty-state">
+          <svg class="chat-empty-art" aria-hidden="true"><use href="#mb-cat" /></svg>
+          <h2>和{{ buddyName ?? '伙伴' }}聊聊吧</h2>
+          <p>回复只来自桌面应用，界面不会模拟。</p>
+        </div>
         <article
           v-for="(message, index) in messages"
           :key="index"
@@ -130,7 +133,7 @@ defineExpose({ scrollToBottom, focusComposer });
       </div>
 
       <p v-if="activeSessionArchived" class="archived-banner" role="status">
-        当前会话已归档：只能只读查看，不能发送或继续编辑草稿。本阶段不提供解归档、删除会话或自动创建下一会话。
+        当前会话已归档：只能只读查看，不能发送或继续编辑草稿；解归档、删除会话与自动创建下一会话暂未提供。
       </p>
       <p v-if="sendBlockade" class="chat-warning" role="status">{{ sendBlockade }}</p>
       <p v-if="chatFailure" class="chat-failure" role="alert">{{ chatFailure }}</p>

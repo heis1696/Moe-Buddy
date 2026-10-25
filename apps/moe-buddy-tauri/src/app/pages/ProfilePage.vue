@@ -68,24 +68,22 @@ function requestPage(page: PageId): void {
   >
     <header class="page-heading">
       <div>
-        <h1 id="page-profile-title">伙伴档案</h1>
+        <h1 id="page-profile-title">档案</h1>
         <p>名字与人设。每位伙伴的记忆与会话彼此独立。</p>
       </div>
     </header>
     <div class="page-content">
       <span v-if="!revoked && activeBuddy === null" class="session-empty">
-        桌面宿主尚未签发活动伙伴；可用左轨「＋」新建一位。
+        还没有活动伙伴；可用左轨「＋」新建一位。
       </span>
       <template v-else>
         <div class="profile-hero">
-          <span class="avatar avatar-lg" aria-hidden="true">{{
-            activeBuddy !== null ? buddyName(activeBuddy).slice(0, 1) : '伴'
-          }}</span>
+          <span class="avatar avatar-lg" aria-hidden="true"><svg><use href="#mb-cat" /></svg></span>
           <div class="grow">
             <strong class="profile-name">{{
-              activeBuddy !== null ? buddyName(activeBuddy) : '未签发伙伴'
+              activeBuddy !== null ? buddyName(activeBuddy) : '待新建伙伴'
             }}</strong>
-            <p class="panel-note">实例身份由受信服务签发；改名只推进档案版本。</p>
+            <p class="panel-note">实例身份由受信服务分配；改名只推进档案版本。</p>
           </div>
           <div class="heading-actions">
             <BaseButton
@@ -99,49 +97,58 @@ function requestPage(page: PageId): void {
           </div>
         </div>
 
-        <section v-if="buddyRenameOpen && activeBuddy !== null" class="panel-form" aria-label="伙伴改名">
-          <BaseField label="新的伙伴名称">
-            <input
-              v-model="buddyRenameLabel"
-              type="text"
-              :disabled="!canMutate"
-              :placeholder="`最多 ${BUDDY_LABEL_MAX} 个 Unicode 字符`"
-              @input="buddyError = null"
-            />
-          </BaseField>
-          <p class="panel-note">改名只推进伙伴档案版本，不改变实例 ID、人设、模型配置或已有会话归属。</p>
-          <div class="panel-actions">
-            <BaseButton variant="quiet" :disabled="busy" @click="cancelBuddyRename">取消</BaseButton>
-            <BaseButton variant="primary" :disabled="!canMutate" @click="submitBuddyRename">
-              保存名称
-            </BaseButton>
+        <section v-if="buddyRenameOpen && activeBuddy !== null" class="card panel-form" aria-label="伙伴改名">
+          <div class="card-b form-grid">
+            <BaseField label="新的伙伴名称">
+              <input
+                v-model="buddyRenameLabel"
+                class="input"
+                type="text"
+                :disabled="!canMutate"
+                :placeholder="`最多 ${BUDDY_LABEL_MAX} 个 Unicode 字符`"
+                @input="buddyError = null"
+              />
+            </BaseField>
+            <p class="panel-note">改名只推进伙伴档案版本，不改变实例 ID、人设、模型配置或已有会话归属。</p>
+            <div class="panel-actions">
+              <BaseButton variant="quiet" :disabled="busy" @click="cancelBuddyRename">取消</BaseButton>
+              <BaseButton variant="primary" :disabled="!canMutate" @click="submitBuddyRename">
+                保存名称
+              </BaseButton>
+            </div>
           </div>
         </section>
 
-        <section class="panel-block">
-          <h3>人设</h3>
-          <p class="profile-persona">{{ persona !== null && persona.length > 0 ? persona : '尚未配置人设。' }}</p>
-          <p class="panel-note">
-            人设受保护，普通记忆写入无法修改；它与连接同属一次 configure_model 提交，本页只读，请在「伙伴 · 能力」的连接表单里修改。
-          </p>
-          <div class="panel-actions">
-            <BaseButton variant="quiet" @click="requestPage('ability')">在能力页修改</BaseButton>
+        <section class="card">
+          <div class="card-h"><h3>人设</h3></div>
+          <div class="card-b form-grid">
+            <p class="profile-persona">{{ persona !== null && persona.length > 0 ? persona : '尚未配置人设。' }}</p>
+            <p class="panel-note">
+              人设受保护，普通记忆写入无法修改；它与连接同属一次提交，本页只读，请在「伙伴 · 能力」的连接表单里修改。
+            </p>
+            <div class="panel-actions">
+              <BaseButton variant="quiet" @click="requestPage('ability')">在能力页修改</BaseButton>
+            </div>
           </div>
         </section>
 
-        <section v-if="activeBuddy !== null" class="panel-block">
-          <h3>实例详情</h3>
-          <dl class="buddy-detail-list">
-            <div class="buddy-detail-line">
-              <dt>实例 ID</dt>
-              <dd>{{ activeBuddy.id }}</dd>
-            </div>
-            <div class="buddy-detail-line">
-              <dt>档案 / 人设 / 模型</dt>
-              <dd class="buddy-revisions">{{ buddyRevisionText(activeBuddy) }}</dd>
-            </div>
-          </dl>
-          <p class="panel-note">实例身份由受信服务签发，仅供确认当前资料；界面操作不依赖这些编号。</p>
+        <section v-if="activeBuddy !== null" class="card">
+          <div class="card-b">
+            <details class="more">
+              <summary>实例详情</summary>
+              <dl class="buddy-detail-list">
+                <div class="buddy-detail-line">
+                  <dt>实例 ID</dt>
+                  <dd>{{ activeBuddy.id }}</dd>
+                </div>
+                <div class="buddy-detail-line">
+                  <dt>档案 / 人设 / 模型</dt>
+                  <dd class="buddy-revisions">{{ buddyRevisionText(activeBuddy) }}</dd>
+                </div>
+              </dl>
+              <p class="panel-note">实例身份由受信服务分配，仅供确认当前资料；界面操作不依赖这些编号。</p>
+            </details>
+          </div>
         </section>
       </template>
 

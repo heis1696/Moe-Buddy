@@ -288,7 +288,7 @@ function importThemeFile(event: Event): void {
     <header class="page-heading">
       <div>
         <h1 id="page-appearance-title">外观与主题</h1>
-        <p>为陪伴添一点新模样，还是熟悉的那个它。</p>
+        <p>形象和配色只改变样子，不改变身份、记忆或人设。</p>
       </div>
       <div class="heading-actions">
         <BaseButton variant="quiet" @click="showPet">
@@ -326,22 +326,20 @@ function importThemeFile(event: Event): void {
             <strong>一点陪伴，一点可爱</strong>
             <small>实际外观以桌面宠物窗口为准</small>
           </div>
-          <BaseCard as="section" class="appearance-card">
-            <div class="section-title">
-              <div>
-                <h2>素材包</h2>
-                <p>从本地素材包，为伙伴换个模样。</p>
-              </div>
-              <BasePill tone="neutral">仅本地</BasePill>
-            </div>
-            <MaterialPanel
-              v-if="!revoked"
-              :context="materialContext"
-              :blocked-reason="materialBlockReason"
-              :page-hidden="activePage !== 'appearance' || lookTab !== 'art'"
-            />
-            <p v-else class="muted">授权已撤回，素材面板不可用。</p>
-          </BaseCard>
+        <BaseCard as="section" class="appearance-card">
+          <template #head>
+            <h3>素材包</h3>
+            <span class="sp"></span>
+            <BasePill tone="neutral">仅本地</BasePill>
+          </template>
+          <MaterialPanel
+            v-if="!revoked"
+            :context="materialContext"
+            :blocked-reason="materialBlockReason"
+            :page-hidden="activePage !== 'appearance' || lookTab !== 'art'"
+          />
+          <p v-else class="muted">授权已撤回，素材面板不可用。</p>
+        </BaseCard>
         </div>
         <NoteText class="appearance-note">
           <template #icon>
@@ -354,17 +352,15 @@ function importThemeFile(event: Event): void {
       <!-- 主题 Tab：自动取色 / 手动色相与浓淡 + 实时预览。 -->
       <div v-show="lookTab === 'theme'" class="look-panel" data-look-panel="theme" role="tabpanel" aria-label="主题">
         <BaseCard as="section" class="appearance-card">
-          <div class="section-title">
-            <div>
-              <h2>配色</h2>
-              <p>界面、浮层与右键菜单跟随当前伙伴的主题。</p>
-            </div>
-            <BasePill tone="neutral">仅本次运行</BasePill>
-          </div>
+          <template #head>
+            <h3>配色</h3>
+            <span class="sp"></span>
+            <span class="panel-note">界面、桌面气泡与右键菜单都跟随</span>
+          </template>
           <p v-if="themeBlockReason" class="theme-blocked" role="status">{{ themeBlockReason }}</p>
           <template v-else-if="theme !== null">
             <div class="theme-mode-row">
-              <label class="theme-mode">
+              <label class="radio-card">
                 <input
                   type="radio"
                   name="theme-mode"
@@ -377,7 +373,7 @@ function importThemeFile(event: Event): void {
                   <small>从内置形象或上传图片提取主色，并压低饱和度保证文字对比</small>
                 </span>
               </label>
-              <label class="theme-mode">
+              <label class="radio-card">
                 <input
                   type="radio"
                   name="theme-mode"
@@ -446,7 +442,7 @@ function importThemeFile(event: Event): void {
               <div class="theme-preview-card"><span>菜单</span><i class="theme-preview-bar primary"></i><i class="theme-preview-bar soft"></i></div>
             </div>
             <p class="theme-hint">
-              主题本阶段不落盘，仅本次运行有效；切换伙伴时各自保留自己的配色。
+              主题不落盘，仅本次运行有效；切换伙伴时各自保留自己的配色。
             </p>
           </template>
         </BaseCard>
@@ -463,25 +459,21 @@ function importThemeFile(event: Event): void {
           @reject="themeNotice = '已拒绝主题提议。'"
         />
         <BaseCard as="section" class="appearance-card">
-          <div class="section-title">
-            <div>
-              <h2>theme.moetheme</h2>
-              <p>同一份主题的文本形态；只接受白名单字段。</p>
-            </div>
-            <div class="heading-actions">
-              <BaseButton variant="quiet" data-testid="theme-export" :disabled="theme === null" @click="exportThemeFile">
-                导出 .moetheme
-              </BaseButton>
-              <label class="theme-file">
-                <input type="file" accept=".moetheme,.json" data-testid="theme-import" hidden @change="importThemeFile" />
-                导入
-              </label>
-            </div>
-          </div>
+          <template #head>
+            <h3>theme.moetheme</h3>
+            <span class="sp"></span>
+            <BaseButton variant="quiet" data-testid="theme-export" :disabled="theme === null" @click="exportThemeFile">
+              导出 .moetheme
+            </BaseButton>
+            <label class="theme-file">
+              <input type="file" accept=".moetheme,.json" data-testid="theme-import" hidden @change="importThemeFile" />
+              导入
+            </label>
+          </template>
           <p v-if="themeBlockReason" class="theme-blocked" role="status">{{ themeBlockReason }}</p>
           <template v-else>
             <textarea
-              class="theme-code"
+              class="theme-code input code"
               data-testid="theme-code-input"
               spellcheck="false"
               aria-label="主题 JSON"
@@ -546,33 +538,13 @@ function importThemeFile(event: Event): void {
   gap: 12px;
 }
 
+.look-panel .sp {
+  flex: 1;
+}
+
 .theme-mode-row {
   display: grid;
   gap: 8px;
-}
-
-.theme-mode {
-  display: flex;
-  gap: 9px;
-  align-items: flex-start;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-}
-
-.theme-mode:has(input:checked) {
-  border-color: var(--moss);
-  background: var(--moss-soft);
-}
-
-.theme-mode span {
-  display: grid;
-  gap: 2px;
-}
-
-.theme-mode small {
-  color: var(--muted);
-  font-size: var(--font-size-11);
 }
 
 .theme-sliders {
@@ -591,7 +563,7 @@ function importThemeFile(event: Event): void {
 }
 
 .theme-slider input[type='range'] {
-  accent-color: var(--moss);
+  accent-color: var(--accent);
 }
 
 .theme-slider output {
@@ -679,17 +651,10 @@ function importThemeFile(event: Event): void {
 }
 
 .theme-code {
+  display: block;
   width: 100%;
-  min-height: 220px;
   resize: vertical;
-  padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-  background: var(--surface);
   color: var(--ink);
-  font-family: var(--mono);
-  font-size: var(--font-size-11);
-  line-height: 1.6;
 }
 
 .theme-code-status {

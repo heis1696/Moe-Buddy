@@ -68,7 +68,7 @@ function buddyName(buddy: BuddyView): string {
 
 function scopeTitle(scope: ScopeId): string {
   if (scope !== 'pet') return SCOPES[scope].name;
-  return props.activeBuddy !== null ? buddyName(props.activeBuddy) : '未签发伙伴';
+  return props.activeBuddy !== null ? buddyName(props.activeBuddy) : '待新建伙伴';
 }
 
 /** 伙伴状态行：聊天状态与宠物播放状态都收在这里，顶栏不再重复。 */
@@ -76,7 +76,7 @@ function scopeSub(scope: ScopeId): string {
   if (scope !== 'pet') return SCOPES[scope].sub;
   if (props.activeBuddy === null) return '尚未连接伙伴';
   const petState =
-    props.paused === true ? '宠物已暂停' : props.paused === false ? '宠物播放中' : '宠物状态待宿主确认';
+    props.paused === true ? '宠物已暂停' : props.paused === false ? '宠物播放中' : '宠物状态待确认';
   return `状态：${props.statusLabel} · ${petState}`;
 }
 
@@ -102,8 +102,11 @@ function sessionTone(session: SessionView): string {
 <template>
   <aside class="context-sidebar" aria-label="当前作用域导航">
     <div class="who">
-      <span class="who-avatar" aria-hidden="true">{{
-        activeScope === 'pet' && activeBuddy !== null ? buddyName(activeBuddy).slice(0, 1) : SCOPES[activeScope].name.slice(0, 1)
+      <span v-if="activeScope === 'pet'" class="who-avatar" aria-hidden="true">
+        <svg class="who-avatar-art"><use href="#mb-cat" /></svg>
+      </span>
+      <span v-else class="who-avatar" aria-hidden="true">{{
+        SCOPES[activeScope].name.slice(0, 1)
       }}</span>
       <div class="who-text">
         <strong class="who-name">{{ scopeTitle(activeScope) }}</strong>
@@ -144,13 +147,13 @@ function sessionTone(session: SessionView): string {
       <div
         class="sessions"
         aria-label="会话列表"
-        :title="sessionDirectoryRevision !== null ? `目录修订 ${sessionDirectoryRevision}` : undefined"
+        :title="sessionDirectoryRevision !== null ? `目录版本 ${sessionDirectoryRevision}` : undefined"
       >
         <span v-if="!sessionCatalogAvailable" class="session-empty">
-          桌面宿主尚未提供会话目录；新建、切换与归档暂不可用。
+          桌面应用尚未提供会话目录；新建、切换与归档暂不可用。
         </span>
         <template v-else>
-          <span v-if="sessions.length === 0" class="session-empty">宿主尚未签发任何会话。</span>
+          <span v-if="sessions.length === 0" class="session-empty">还没有任何会话。</span>
           <button
             v-for="item in sessions"
             :key="item.id"
@@ -159,7 +162,7 @@ function sessionTone(session: SessionView): string {
             :class="{ active: item.id === activeSessionId, archived: item.archived }"
             :data-session-id="item.id"
             :aria-current="item.id === activeSessionId ? 'true' : undefined"
-            :disabled="switchSessionBlockReason !== null || item.id === activeSessionId"
+            :disabled="switchSessionBlockReason !== null"
             :title="
               switchSessionBlockReason ??
               (item.archived ? '已归档：可只读查看，不能发送' : undefined)
@@ -202,7 +205,7 @@ function sessionTone(session: SessionView): string {
     </p>
     <p v-else-if="activeScope === 'studio'" class="context-note">
       <svg class="icon" aria-hidden="true"><use href="#mb-icon-info" /></svg>
-      <span>动作图编辑将在 A3 阶段开放；现在只有入口与说明。</span>
+      <span>动作图编辑将在后续版本开放；现在只有入口与说明。</span>
     </p>
     <button
       v-if="hasSnapshot && !revoked"

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+// v2 预览平铺卡：head 插槽渲染 card-h 头部（标题行），默认插槽渲染 card-b 主体。
+// 头部缺省时不渲染 card-h，整卡只剩体。
 withDefaults(
   defineProps<{
     /** 选中态：描边加深并叠加内描边，与伙伴卡既有高亮一致。 */
@@ -12,7 +14,12 @@ withDefaults(
 
 <template>
   <component :is="as" class="card" :class="{ selected }">
-    <slot />
+    <div v-if="$slots.head" class="card-h">
+      <slot name="head" />
+    </div>
+    <div class="card-b">
+      <slot />
+    </div>
   </component>
 </template>
 
@@ -21,11 +28,10 @@ withDefaults(
   border: 1px solid var(--line);
   border-radius: var(--radius-card);
   background: var(--surface);
-  padding: 24px;
 }
 
 .card.selected {
-  border-color: #9cb48c;
-  box-shadow: inset 0 0 0 1px #bed0af;
+  border-color: var(--accent-line);
+  box-shadow: inset 0 0 0 1px var(--accent-line);
 }
 </style>

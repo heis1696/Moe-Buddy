@@ -15,15 +15,15 @@ const emit = defineEmits<{
 }>();
 
 const SECTION_TITLES = {
-  kb: '共享知识库',
-  skill: 'Skill 库',
+  kb: '知识库',
+  skill: 'Skill',
   tool: '工具',
 } as const;
 
 const SECTION_HINTS = {
-  kb: '知识库的编辑、索引与检索接线属后续阶段；共享知识库可共同查阅，不代表可共同写入。',
+  kb: '知识库的编辑、索引与检索暂未开放；共享知识库可共同查阅，不代表可共同写入。',
   skill: 'Skill 加载尚未接入；Skill 只是说明与流程，不自带执行权。',
-  tool: '工具执行属后续阶段；模型只能提议，执行由宿主裁决并留回执。',
+  tool: '工具执行暂未开放；模型只能提议，执行由应用裁决并留回执。',
 } as const;
 </script>
 
@@ -38,7 +38,7 @@ const SECTION_HINTS = {
     <header class="page-heading">
       <div>
         <h1 id="page-kb-title">{{ SECTION_TITLES.kb }}</h1>
-        <p>所有伙伴共用的资源池；伙伴按需在「能力」里挂载。</p>
+        <p>共享知识库：挂载它的伙伴都能查阅，但伙伴不能写入；编辑只在这里由你完成。</p>
       </div>
       <div class="heading-actions">
         <BaseButton variant="quiet" @click="emit('navigate', 'ability')">去伙伴能力页</BaseButton>
@@ -60,7 +60,7 @@ const SECTION_HINTS = {
     <header class="page-heading">
       <div>
         <h1 id="page-skill-title">{{ SECTION_TITLES.skill }}</h1>
-        <p>所有伙伴共用的资源池；伙伴按需在「能力」里启用。</p>
+        <p>Skill 只是说明与流程，不自带执行权；由伙伴在「能力」里启用。</p>
       </div>
       <div class="heading-actions">
         <BaseButton variant="quiet" @click="emit('navigate', 'ability')">去伙伴能力页</BaseButton>
@@ -82,7 +82,7 @@ const SECTION_HINTS = {
     <header class="page-heading">
       <div>
         <h1 id="page-tool-title">{{ SECTION_TITLES.tool }}</h1>
-        <p>工具清单与各伙伴的权限；执行状态以宿主账本与回执为准。</p>
+        <p>工具清单与各伙伴的权限；执行状态以应用记录与回执为准，模型只能提议。</p>
       </div>
       <div class="heading-actions">
         <BaseButton variant="quiet" @click="emit('navigate', 'ability')">去伙伴能力页</BaseButton>

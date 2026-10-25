@@ -35,11 +35,6 @@ const SCOPES: ReadonlyArray<{ id: Exclude<ScopeId, 'pet'>; label: string }> = [
   { id: 'diag', label: '运行诊断' },
 ];
 
-function buddyInitial(buddy: BuddyView): string {
-  const label = buddy.label.trim();
-  return label.length > 0 ? label.slice(0, 1) : '伴';
-}
-
 function buddyTip(buddy: BuddyView, isActive: boolean): string {
   if (!isActive) return `${buddy.label} · 未在桌面`;
   if (buddy.label.trim().length === 0) return '当前伙伴';
@@ -65,7 +60,9 @@ function buddyTip(buddy: BuddyView, isActive: boolean): string {
         :disabled="revoked"
         @click="emit('switchBuddy', buddy.id)"
       >
-        <span class="rail-pet-avatar" aria-hidden="true">{{ buddyInitial(buddy) }}</span>
+        <span class="rail-pet-avatar" aria-hidden="true">
+          <svg class="rail-pet-art"><use href="#mb-cat" /></svg>
+        </span>
         <span
           v-if="buddy.id === activeBuddyId"
           class="rail-pet-state"

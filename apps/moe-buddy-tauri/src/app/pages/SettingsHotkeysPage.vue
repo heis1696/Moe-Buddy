@@ -26,7 +26,6 @@ const SHORTCUTS = [
     <header class="page-heading">
       <div>
         <h1 id="page-hotkeys-title">快捷键</h1>
-        <p>以下是已在应用内生效的快捷键。</p>
       </div>
     </header>
     <div class="page-content">
@@ -36,11 +35,13 @@ const SHORTCUTS = [
           <span class="kbd">{{ item.keys }}</span>
         </li>
       </ul>
-      <section class="panel-block">
-        <h3>全局系统快捷键</h3>
-        <EmptyState title="尚未开放">
-          <p>唤起聊天气泡、全局暂停等系统级快捷键尚未开放；此处不放置示例绑定。</p>
-        </EmptyState>
+      <section class="card">
+        <div class="card-h"><h3>全局系统快捷键</h3></div>
+        <div class="card-b">
+          <EmptyState title="尚未开放">
+            <p>唤起聊天气泡、全局暂停等系统级快捷键尚未开放；此处不放置示例绑定。</p>
+          </EmptyState>
+        </div>
       </section>
     </div>
   </section>

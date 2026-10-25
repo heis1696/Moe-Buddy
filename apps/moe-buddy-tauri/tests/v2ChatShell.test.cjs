@@ -34,7 +34,7 @@ test('顶栏胶囊契约：只保留在途与外传两个胶囊，状态归侧�
   const topbar = viewTemplate('src/app/shell/TopBar.vue');
   // 在途胶囊：命令在途期间提示等待宿主确认。
   assert.ok(
-    topbar.includes('v-if="busy || panelBusy"') && topbar.includes('等待桌面宿主确认'),
+    topbar.includes('v-if="busy || panelBusy"') && topbar.includes('等待应用确认'),
     '顶栏必须保留在途胶囊（busy 或面板在途时提示）',
   );
   // 外传胶囊：仅本地/允许外传，点击进入能力页。
@@ -126,15 +126,17 @@ test('侧栏会话列表契约：新建/切换/归档可达，当前会话高亮
   );
   // 目录不可用与空目录都要如实说明。
   assert.ok(
-    sidebar.includes('桌面宿主尚未提供会话目录') && sidebar.includes('宿主尚未签发任何会话'),
+    sidebar.includes('桌面应用尚未提供会话目录') && sidebar.includes('还没有任何会话'),
     '目录不可用与空目录必须有如实文案',
   );
-  // 切换：当前会话高亮且不可重复点击；禁用语义来自既有 switchSessionBlockReason。
+  // 切换：当前会话以 aria-current 高亮，不再用 :disabled 表达选中（V2-R 整改单 3）；
+  // 禁用语义只来自既有 switchSessionBlockReason。
   assert.ok(
     sidebar.includes(':aria-current="item.id === activeSessionId') &&
       sidebar.includes(':data-session-id="item.id"') &&
-      sidebar.includes(':disabled="switchSessionBlockReason !== null || item.id === activeSessionId"'),
-    '会话条目必须高亮当前会话并沿用切换前置说明',
+      sidebar.includes(':disabled="switchSessionBlockReason !== null"') &&
+      !sidebar.includes('|| item.id === activeSessionId'),
+    '会话条目必须用 aria-current 高亮当前会话并沿用切换前置说明',
   );
   // 归档会话的条目仍可见可点，且带归档标记。
   assert.ok(
@@ -148,10 +150,10 @@ test('侧栏会话列表契约：新建/切换/归档可达，当前会话高亮
       sidebar.includes('v-if="activeSession !== null && !activeSessionArchived"'),
     '归档当前会话入口必须存在且沿用归档前置说明',
   );
-  // 目录修订在列表上如实展示。
+  // 目录版本在列表上如实展示。
   assert.ok(
-    sidebar.includes('sessionDirectoryRevision') && sidebar.includes('目录修订'),
-    '会话列表必须展示目录修订',
+    sidebar.includes('sessionDirectoryRevision') && sidebar.includes('目录版本'),
+    '会话列表必须展示目录版本',
   );
   // 事件全部接回 MainView 既有编排。
   const main = viewTemplate('src/app/MainView.vue');
@@ -216,9 +218,9 @@ test('侧栏会话行为：状态文案、状态着色与事件转发在真实�
   props.paused = true;
   assert.equal(api.scopeSub('pet'), '状态：就绪 · 宠物已暂停');
   props.paused = null;
-  assert.equal(api.scopeSub('pet'), '状态：就绪 · 宠物状态待宿主确认');
+  assert.equal(api.scopeSub('pet'), '状态：就绪 · 宠物状态待确认');
   props.statusLabel = '已撤回授权';
-  assert.equal(api.scopeSub('pet'), '状态：已撤回授权 · 宠物状态待宿主确认');
+  assert.equal(api.scopeSub('pet'), '状态：已撤回授权 · 宠物状态待确认');
   assert.equal(api.scopeSub('library'), '所有伙伴共用的资源池');
   props.activeBuddy = null;
   assert.equal(api.scopeSub('pet'), '尚未连接伙伴');

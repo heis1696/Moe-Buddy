@@ -9,6 +9,7 @@ const {
   THEME_SCHEMA,
   THEME_TEXT_MAX_BYTES,
   applyThemeColorSample,
+  defaultChromaForHue,
   defaultHueForBuddy,
   defaultThemeForBuddy,
   formatThemeDiff,
@@ -220,6 +221,15 @@ test('theme.默认主题与伙伴派生色相稳定', () => {
   assert.equal(theme.color.mode, 'auto');
   assert.match(theme.name, /^阿伴 的主题/);
   assert.equal(validateThemeObject(theme).ok, true);
+  // 裁定 4：浓淡按色相派生，稳定且严格落在 0.6–0.9。
+  assert.equal(theme.color.chroma, defaultChromaForHue(theme.color.hue));
+  assert.ok(theme.color.chroma >= 0.6 && theme.color.chroma <= 0.9);
+  for (const hue of [0, 1, 29, 30, 179, 359]) {
+    const chroma = defaultChromaForHue(hue);
+    assert.equal(chroma, defaultChromaForHue(hue));
+    assert.ok(chroma >= 0.6 && chroma <= 0.9, `hue ${hue} → ${chroma}`);
+    assert.equal(validateThemeObject({ ...theme, color: { mode: 'auto', hue, chroma } }).ok, true);
+  }
   // 空白标签回退到中性名，仍可校验。
   const fallback = defaultThemeForBuddy('buddy-a', '  ');
   assert.match(fallback.name, /^伙伴 的主题/);
@@ -227,10 +237,11 @@ test('theme.默认主题与伙伴派生色相稳定', () => {
 });
 
 test('theme.themeCssVars 只输出 --h 与 --cm', () => {
-  const vars = themeCssVars(defaultThemeForBuddy('buddy-a', '阿伴'));
+  const theme = defaultThemeForBuddy('buddy-a', '阿伴');
+  const vars = themeCssVars(theme);
   assert.deepEqual(Object.keys(vars).sort(), ['--cm', '--h']);
   assert.equal(vars['--h'], String(defaultHueForBuddy('buddy-a')));
-  assert.equal(vars['--cm'], '1');
+  assert.equal(vars['--cm'], String(theme.color.chroma));
   const frac = themeCssVars({
     ...validThemeDoc(),
     color: { mode: 'manual', hue: 42, chroma: 0.3333333 },

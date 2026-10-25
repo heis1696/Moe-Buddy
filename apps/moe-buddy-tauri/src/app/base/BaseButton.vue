@@ -59,7 +59,7 @@ const variantClass = computed(() => VARIANT_CLASSES[props.variant]);
 .btn.primary {
   background: var(--moss);
   border-color: var(--moss);
-  color: #fff;
+  color: var(--on-accent);
 }
 
 .btn.primary:hover {

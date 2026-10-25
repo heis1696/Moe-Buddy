@@ -4,7 +4,7 @@ import NoticeView from './app/NoticeView.vue';
 import PetView from './app/PetView.vue';
 import BubbleView from './app/BubbleView.vue';
 import MenuView from './app/MenuView.vue';
-import { currentWindowLabel, runningInTauri } from './platform/tauri';
+import { currentWindowLabel, runningInTauri, startThemeBroadcast } from './platform/tauri';
 import { resolveWindowPage } from './core/windowLabel';
 import './styles/tokens.css';
 import './styles/base.css';
@@ -59,6 +59,8 @@ function mountApp(): void {
   if (page === 'main') {
     document.documentElement.dataset.window = 'main';
     document.title = 'Moe Buddy · 离线验证';
+    // 主题只由主窗上报；其余窗口收定向事件，页面本身不改。
+    startThemeBroadcast();
     createApp(MainView).mount(root);
     return;
   }

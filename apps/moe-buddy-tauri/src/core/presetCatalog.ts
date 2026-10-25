@@ -35,11 +35,11 @@ export function presetCredentialState(
 export function presetCredentialText(state: PresetCredentialState): string {
   if (state === 'configured') return '已配置（本次进程，不回显）';
   if (state === 'missing') return '未配置';
-  return '需绑定后由宿主返回';
+  return '绑定后提供';
 }
 
-/** 高级参数的如实说明：宿主未返回，本轮不下发也不回填。 */
-export const PRESET_ADVANCED_PARAMS_TEXT = '宿主未返回';
+/** 高级参数的如实说明：应用未返回，本轮不下发也不回填。 */
+export const PRESET_ADVANCED_PARAMS_TEXT = '暂未提供';
 
 export type PresetBindingObservation = Readonly<Record<string, string>>;
 

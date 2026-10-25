@@ -149,7 +149,7 @@ export function useMemoryPanel(link: MainViewLink): void {
         memoryNotice.value = '已写入一条私密记忆。';
       } else if (update.kind === 'failure') {
         memoryError.value = update.stale
-          ? '收到较旧的宿主响应，已忽略；输入草稿已保留。'
+          ? '收到较旧的响应，已忽略；输入草稿已保留。'
           : describeHostFailure('remember', update.error);
       }
     } catch (error) {
@@ -249,7 +249,7 @@ export function useMemoryPanel(link: MainViewLink): void {
       } else if (update.kind === 'failure') {
         // 版本冲突、普通失败或乱序旧响应都按原目标与草稿恢复；不自动重试、不自行改写 revision。
         if (update.stale) {
-          memoryError.value = '收到较旧的宿主响应，已忽略；编辑草稿已保留。';
+          memoryError.value = '收到较旧的响应，已忽略；编辑草稿已保留。';
         } else {
           const retained = retainMemoryDraft(edit, draftText, update.error);
           memoryEdit.value = retained.edit;
@@ -324,7 +324,7 @@ export function useMemoryPanel(link: MainViewLink): void {
         memoryNotice.value = '已删除该记忆。';
       } else if (update.kind === 'failure') {
         memoryError.value = update.stale
-          ? '收到较旧的宿主响应，已忽略；请重新确认删除。'
+          ? '收到较旧的响应，已忽略；请重新确认删除。'
           : memoryDeleteFailureText(update.error);
       }
     } catch (error) {

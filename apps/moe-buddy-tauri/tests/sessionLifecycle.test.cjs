@@ -386,7 +386,7 @@ test('切换后旧会话/旧修订的迟到草稿回包不得回填当前会话'
     })), null);
     assert.equal(instance.api.activeSessionId.value, 's-b');
     assert.equal(instance.api.draft.value, 'B 草稿');
-    assert.match(instance.api.lastError.value, /较旧会话目录修订/);
+    assert.match(instance.api.lastError.value, /较旧的会话目录回包/);
   } finally {
     instance.unmount();
   }

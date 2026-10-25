@@ -113,7 +113,7 @@ test('宿主快照未到达时除退出外全部灰显，不伪造入口', () =>
   const tree = buildMenuTree(null, null);
   const reachable = flattenEnabledItems(tree).map((node) => node.id);
   assert.deepEqual(reachable, ['quit']);
-  assert.equal(byId(tree, 'chat').disabledReason, '尚未连接桌面宿主');
+  assert.equal(byId(tree, 'chat').disabledReason, '尚未连接桌面应用');
 });
 
 test('键盘焦点序列只含可用项并保持层级顺序', () => {

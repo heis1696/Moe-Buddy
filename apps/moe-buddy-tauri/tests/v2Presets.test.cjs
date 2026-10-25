@@ -259,7 +259,7 @@ test('设置 › API 预设只读：列端点/模型/Key 状态/类型/高级参
 
 test('伙伴 › 能力承载编辑：预设绑定 + 外传许可 + 端点/模型/Key/人设原子表单', () => {
   const template = viewTemplate('src/app/pages/AbilityPage.vue');
-  assert.ok(template.includes('预设绑定') && template.includes('使用此预设'), '能力页必须保留预设绑定选择');
+  assert.ok(template.includes('绑定的 API 预设') && template.includes('ability-preset-select'), '能力页必须保留预设绑定 select');
   assert.ok(template.includes('v-model="modelForm.endpoint"'), '端点必须在能力页编辑');
   assert.ok(template.includes('v-model="modelForm.model"'), '模型必须在能力页编辑');
   assert.ok(template.includes('v-model="modelForm.persona"'), '人设必须留在能力页表单');
@@ -267,7 +267,14 @@ test('伙伴 › 能力承载编辑：预设绑定 + 外传许可 + 端点/模�
     template.includes('v-model="modelForm.apiKeyInput"') && template.includes('type="password"'),
     'API Key 必须是能力页的密码框输入',
   );
-  assert.ok(template.includes('v-model="modelForm.allowTransmission"'), '外传许可必须在能力页编辑');
+  // V2-R 整改单 1：外传许可改为 .consent + button[role=switch] 开关，仍在能力页编辑。
+  assert.ok(
+    template.includes('data-testid="consent-transmission"') &&
+      template.includes('role="switch"') &&
+      template.includes(':aria-checked="modelForm.allowTransmission"') &&
+      template.includes('toggleTransmission'),
+    '外传许可必须在能力页以 consent 开关编辑',
+  );
   assert.equal(
     (template.match(/@submit\.prevent="applyModelSettings"/g) ?? []).length,
     1,
@@ -276,8 +283,9 @@ test('伙伴 › 能力承载编辑：预设绑定 + 外传许可 + 端点/模�
   assert.ok(template.includes('应用配置'), '必须保留既有「应用配置」提交按钮');
   // 类型与高级参数宿主命令不接收：只读说明，不提供伪编辑控件。
   assert.ok(
-    template.includes('{{ PRESET_ADVANCED_PARAMS_TEXT }}') && template.includes('configure_model 不接收这两项'),
-    '类型/高级参数必须如实标注为宿主不接收的只读项',
+    template.includes('{{ PRESET_ADVANCED_PARAMS_TEXT }}') &&
+      template.includes('类型与高级参数属于预设定义，本页只读展示、不提交'),
+    '类型/高级参数必须如实标注为只读项',
   );
   assert.ok(!template.includes('v-model="modelForm.type"'), '不得为不存在的命令字段伪造编辑状态');
 });
@@ -356,7 +364,7 @@ test('Key 字段不回显：状态只给布尔、快照夹带 apiKey 整份拒�
   assert.ok(!statusText.includes('secret'), '凭据状态文案不得包含 Key 正文');
   assert.equal(presetCredentialText('configured'), '已配置（本次进程，不回显）');
   assert.equal(presetCredentialText('missing'), '未配置');
-  assert.equal(presetCredentialText('unknown'), '需绑定后由宿主返回');
+  assert.equal(presetCredentialText('unknown'), '绑定后提供');
   // 活动预设没有模型配置时确实没有 Key；其他预设的 Key 状态宿主不返回。
   assert.equal(presetCredentialState('p1', 'p1', null), 'missing');
   assert.equal(presetCredentialState('p1', 'p1', modelSettings({ hasApiKey: false })), 'missing');
@@ -427,7 +435,7 @@ test('多伙伴绑定展示：活动伙伴以宿主为准，其他伙伴只展�
   assert.equal(local.credentialState, 'configured', '活动预设显示宿主返回的 Key 状态');
   assert.equal(cloud.credentialState, 'unknown', '其他预设的 Key 状态宿主未返回，不得猜测');
   assert.equal(catalog.unobservedBuddyCount, 0);
-  assert.equal(PRESET_ADVANCED_PARAMS_TEXT, '宿主未返回');
+  assert.equal(PRESET_ADVANCED_PARAMS_TEXT, '暂未提供');
 
   // 真实脚本：切换伙伴后本次进程观察累积，预设目录同时展示两位伙伴的绑定。
   const instance = await booted();

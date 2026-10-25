@@ -176,7 +176,7 @@ export function useModelConfig(link: MainViewLink): void {
       modelForm,
       modelFormAfterApply(displayModelSettings(current), current.activeBuddyPersona),
     );
-    modelApplyNotice.value = '模型配置已应用到桌面宿主。';
+    modelApplyNotice.value = '模型配置已应用。';
     // 表单回到宿主基线不是新编辑；先在本地基线中消费已提交版本，再同步 clean。
     link.lastManagementDraftSignal = link.managementDraftSignal.value;
     if (current.managementDraft.dirty || link.managementDraftSync.dirty) {
@@ -237,7 +237,7 @@ export function useModelConfig(link: MainViewLink): void {
       }
       if (!(await link.managementDraftSync.flush())) {
         if (!link.disposed) {
-          modelApplyNotice.value = '管理编辑状态尚未同步到桌面宿主，本次保存未派发。';
+          modelApplyNotice.value = '管理编辑状态尚未同步，本次保存未派发。';
         }
         return;
       }

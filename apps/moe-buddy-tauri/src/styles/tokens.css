@@ -27,7 +27,8 @@
   --warn: oklch(0.52 0.1 70); --warn-soft: oklch(0.965 0.035 85);
   --danger: oklch(0.53 0.15 28); --danger-soft: oklch(0.965 0.022 28);
   --ok: oklch(0.55 0.11 150);
-  --r-lg: 14px; --r-md: 10px; --r-sm: 7px;
+  /* 圆角刻度统一走 src/styles/base.css 的 --radius-card/control/small（裁定 2：
+     预览的 --r-sm/md/lg 与之二者取一，保留引用更广的 base.css 刻度）。 */
   --shadow-1: 0 1px 2px oklch(0.3 0.02 var(--h) / 0.06);
   --shadow-2: 0 8px 28px oklch(0.3 0.03 var(--h) / 0.12), 0 1px 3px oklch(0.3 0.02 var(--h) / 0.08);
   --ease: cubic-bezier(.2,.7,.2,1);

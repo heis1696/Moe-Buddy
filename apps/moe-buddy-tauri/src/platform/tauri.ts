@@ -30,6 +30,13 @@ import {
 } from '../core/protocol';
 import { parseSnapshotResponse } from '../core/snapshot';
 import {
+  THEME_EVENT_DEFAULT,
+  parseThemeEvent,
+  themeEventIsDefault,
+  type ThemeEventPayload,
+  type ThemeMode,
+} from '../core/theme';
+import {
   parseBubbleOpenPayload,
   parseBubbleSnapshot,
   parseFloatEnvelope,
@@ -537,4 +544,131 @@ export function listenBubbleOpeningEvents(handler: () => void): Promise<Unlisten
   return listen<unknown>(IPC.bubbleOpeningEvent, () => {
     handler();
   });
+}
+
+/** 跨窗主题只由主窗上报：负载固定为 `{ hue, chroma, mode }` 三个字段。 */
+export async function broadcastTheme(payload: ThemeEventPayload): Promise<void> {
+  assertMainWindow();
+  const parsed = parseThemeEvent(payload);
+  if (parsed === null) {
+    throw new PrototypeBoundaryError('invalid_theme', '主题参数不在允许范围内');
+  }
+  await invokeFixed<unknown>(
+    IPC.theme,
+    { theme: { hue: parsed.hue, chroma: parsed.chroma, mode: parsed.mode } },
+    'theme_unavailable',
+    '桌面端未能同步主题',
+  );
+}
+
+/**
+ * 应用跨窗主题事件：校验后写 html[data-theme] 与内联 --h/--cm；
+ * 复位值清掉两者，回到 tokens.css 的基准外观。非法负载整条丢弃。
+ */
+export function applyThemeEvent(value: unknown): ThemeEventPayload | null {
+  const parsed = parseThemeEvent(value);
+  if (parsed === null) return null;
+  if (typeof document === 'undefined') return parsed;
+  const root = document.documentElement;
+  if (themeEventIsDefault(parsed)) {
+    delete root.dataset.theme;
+    root.style.removeProperty('--h');
+    root.style.removeProperty('--cm');
+    return parsed;
+  }
+  root.dataset.theme = parsed.mode;
+  root.style.setProperty('--h', String(parsed.hue));
+  root.style.setProperty('--cm', String(parsed.chroma));
+  return parsed;
+}
+
+/** 监听定向主题事件；pet/bubble/menu 收到即写 html，复位值清除内联覆盖。 */
+export function listenThemeEvents(
+  handler?: (payload: ThemeEventPayload | null) => void,
+): Promise<UnlistenFn> {
+  return listen<unknown>(IPC.themeEvent, (event) => {
+    handler?.(applyThemeEvent(event.payload));
+  });
+}
+
+/**
+ * 主题补拉：浮窗的监听注册可能晚于主窗首份上报（装载竞态），
+ * 注册监听后立即拉一次宿主缓存的最近主题。失败保持令牌基准外观。
+ * 启动补拉是错过首份事件后唯一的纠正路径；宿主读取是幂等的呈现态查询，
+ * IPC 单次抖动失败按固定间隔有界重试，避免整窗永久停留在令牌基准。
+ */
+export async function pullThemeState(): Promise<ThemeEventPayload | null> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      const state = await invokeFixed<unknown>(
+        IPC.themeState,
+        {},
+        'theme_unavailable',
+        '桌面端未能读取主题状态',
+      );
+      return applyThemeEvent(state);
+    } catch {
+      if (attempt >= 2) return null;
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+  }
+}
+
+/** 主窗当前生效的主题：深浅色看 html[data-theme]，色相/浓淡看 .themed 内联变量。 */
+export function readAppliedTheme(): ThemeEventPayload {
+  const fallbackMode: ThemeMode =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-color-scheme: dark)').matches
+      ? 'dark'
+      : 'light';
+  if (typeof document === 'undefined') return { ...THEME_EVENT_DEFAULT, mode: fallbackMode };
+  const root = document.documentElement;
+  const mode: ThemeMode =
+    root.dataset.theme === 'dark' ? 'dark' : root.dataset.theme === 'light' ? 'light' : fallbackMode;
+  const themed = document.querySelector<HTMLElement>('.themed');
+  const hueText = (themed?.style.getPropertyValue('--h') ?? '').trim();
+  const chromaText = (themed?.style.getPropertyValue('--cm') ?? '').trim();
+  if (hueText === '' && chromaText === '') {
+    // 没有伙伴主题变量：尚未连接的启动期或撤权清场后。此时必须上报复位值，
+    // 否则「默认色相＋当前深浅色」会被浮窗当成一份真实主题，覆盖撤权复位。
+    return { ...THEME_EVENT_DEFAULT };
+  }
+  const hue = Number.parseInt(hueText, 10);
+  const chroma = Number.parseFloat(chromaText);
+  return (
+    parseThemeEvent({
+      hue: Number.isFinite(hue) ? hue : THEME_EVENT_DEFAULT.hue,
+      chroma: Number.isFinite(chroma) ? chroma : THEME_EVENT_DEFAULT.chroma,
+      mode,
+    }) ?? { ...THEME_EVENT_DEFAULT, mode }
+  );
+}
+
+/**
+ * 主窗主题上报：观察 html 深浅色与 `.themed` 容器的 --h/--cm 变化，
+ * 每次应用主题或切换深浅色都把三字段定向广播一次。返回解绑函数。
+ * 只在主窗调用；非主窗由 broadcastTheme 的窗口守卫拒绝。
+ */
+export function startThemeBroadcast(): () => void {
+  if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') {
+    return () => {};
+  }
+  let lastKey = '';
+  const flush = (): void => {
+    const current = readAppliedTheme();
+    const key = `${current.hue}:${current.chroma}:${current.mode}`;
+    if (key === lastKey) return;
+    lastKey = key;
+    // 上报失败不影响主窗呈现；下一次主题变化会重新上报。
+    void broadcastTheme(current).catch(() => {});
+  };
+  const observer = new MutationObserver(flush);
+  observer.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ['data-theme', 'style'],
+    subtree: true,
+  });
+  flush();
+  return () => observer.disconnect();
 }

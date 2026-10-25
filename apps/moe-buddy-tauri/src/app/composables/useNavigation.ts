@@ -76,9 +76,9 @@ export function useNavigation(link: MainViewLink): void {
     if ((opensPanel || leavesPanel) && !panelActionsAllowed.value) {
       if (link.revoked.value) return '授权已撤回，没有可用的管理面板。';
       if (link.connectionState.value !== 'ready' || link.snapshot.value === null) {
-        return '尚未连接桌面宿主，暂不能切换管理页面。';
+        return '尚未连接桌面应用，暂不能切换管理页面。';
       }
-      return '桌面宿主确认未完成，暂不能打开或关闭管理面板。';
+      return '应用确认未完成，暂不能打开或关闭管理面板。';
     }
     return null;
   }

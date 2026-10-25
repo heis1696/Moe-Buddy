@@ -91,9 +91,36 @@ function resetModelForm(): void {
   emit('resetModelForm');
 }
 
+/** 预设绑定改为 select.input：change 时按 id 找回预设对象再走既有 selectPreset 编排。 */
+function onPresetSelect(event: Event): void {
+  const id = String((event.target as HTMLSelectElement).value);
+  const preset = props.presets.find((item) => item.id === id);
+  if (preset) selectPreset(preset);
+}
+
+/** 外传许可开关：等价于原复选框的 v-model 切换，再沿用既有 interaction 编排。 */
+function toggleTransmission(): void {
+  props.modelForm.allowTransmission = !props.modelForm.allowTransmission;
+  onTransmissionChange();
+}
+
+/** 清除 Key 小开关：语义与原复选框一致（Key 输入非空时禁用）。 */
+function toggleClearKey(): void {
+  props.modelForm.clearApiKey = !props.modelForm.clearApiKey;
+  noteModelInteraction();
+}
+
 function buddyName(buddy: BuddyView): string {
   return buddyDisplayLabel(buddy);
 }
+
+const buddyLabel = computed(() => (props.activeBuddy ? buddyName(props.activeBuddy) : '当前伙伴'));
+const boundPresetLabel = computed(
+  () => activePresetView.value?.label || activePresetView.value?.id || '当前预设',
+);
+const boundPresetHelp = computed(() =>
+  activePresetView.value === null ? null : activePresetView.value.endpoint,
+);
 </script>
 
 <template>
@@ -105,8 +132,8 @@ function buddyName(buddy: BuddyView): string {
   >
     <header class="page-heading">
       <div>
-        <h1 id="page-ability-title">能力与挂载</h1>
-        <p>{{ activeBuddy ? buddyName(activeBuddy) : '当前伙伴' }}用哪个模型、能查什么、会什么。</p>
+        <h1 id="page-ability-title">能力</h1>
+        <p>{{ buddyLabel }}用哪个模型、能查什么、会什么、能动什么。资源本身在设置与资源库里维护。</p>
       </div>
       <div class="heading-actions">
         <BasePill tone="neutral">
@@ -127,156 +154,184 @@ function buddyName(buddy: BuddyView): string {
         <p v-if="panelNotice" class="panel-message" role="status">{{ panelNotice }}</p>
         <div class="panel-body">
           <div class="panel-status">
-            <span>为 {{ activeBuddy ? buddyName(activeBuddy) : '当前伙伴' }} 修改连接</span>
+            <span>为 {{ buddyLabel }} 修改连接</span>
             <span>{{ transmissionStatusText(externalTransmissionAllowed) }}</span>
             <span>{{ credentialStatusText(modelSettings) }}</span>
             <span v-if="!persistenceEnabled">本地保存不可用</span>
           </div>
 
-          <section class="panel-block" aria-label="预设绑定">
-            <h3>预设绑定</h3>
-            <EmptyState v-if="presets.length === 0" title="还没有可用预设">
-              <p>桌面宿主尚未返回预设；连接信息可在「设置 · API 预设」查看。</p>
-            </EmptyState>
-            <ul v-else class="preset-list">
-              <li
-                v-for="preset in presets"
-                :key="preset.id"
-                :class="{ selected: preset.id === activePreset }"
-              >
-                <div class="preset-text">
-                  <strong>{{ preset.label || preset.id }}</strong>
-                  <p class="panel-note">{{ presetTypeText(preset) }} · {{ preset.model }}</p>
-                  <p class="panel-note preset-endpoint">{{ preset.endpoint }}</p>
-                </div>
-                <BaseButton
-                  :disabled="!canMutate || preset.id === activePreset"
-                  @click="selectPreset(preset)"
-                >
-                  {{ preset.id === activePreset ? '当前预设' : '使用此预设' }}
-                </BaseButton>
-              </li>
-            </ul>
-            <p class="panel-note">
-              换预设后发送许可按规则失效，需要重新确认。绑定选择走既有 select_preset，连接编辑走
-              configure_model 这一条原子命令；前端不会用多次调用拼出伪事务。
-            </p>
-            <div class="panel-actions">
-              <BaseButton variant="quiet" @click="requestPage('presets')">查看设置 · API 预设</BaseButton>
+          <section class="card" aria-label="对话模型">
+            <div class="card-h">
+              <h3>对话模型</h3>
+              <span class="sp"></span>
+              <BaseButton variant="quiet" @click="requestPage('presets')">管理预设 ›</BaseButton>
+            </div>
+            <div class="card-b form-grid">
+              <EmptyState v-if="presets.length === 0" title="还没有可用预设">
+                <p>桌面应用尚未返回预设；连接信息可在「设置 · API 预设」查看。</p>
+              </EmptyState>
+              <template v-else>
+                <BaseField label="绑定的 API 预设" :hint="boundPresetHelp ?? undefined">
+                  <select
+                    class="input"
+                    data-testid="ability-preset-select"
+                    :value="activePreset"
+                    :disabled="!canMutate"
+                    @change="onPresetSelect"
+                  >
+                    <option v-for="preset in presets" :key="preset.id" :value="preset.id">
+                      {{ preset.label || preset.id }} · {{ preset.model }}
+                    </option>
+                  </select>
+                </BaseField>
+                <p class="panel-note">
+                  换预设后发送许可按规则失效，需要重新允许；连接修改是单次提交，没有中间态。
+                </p>
+              </template>
             </div>
           </section>
 
           <p v-if="modelChangeHint" class="chat-warning">{{ modelChangeHint }}</p>
           <p v-if="modelApplyNotice" class="panel-message" role="status">{{ modelApplyNotice }}</p>
 
-          <form class="panel-form" aria-label="连接与发送许可" @submit.prevent="applyModelSettings">
-            <h3>连接与发送许可</h3>
-            <BaseField label="端点">
-              <input
-                v-model="modelForm.endpoint"
-                type="url"
-                placeholder="https://…/v1/chat/completions"
-                :disabled="!canMutate"
-                @input="onModelIdentityInput"
-              />
-            </BaseField>
-            <BaseField label="模型">
-              <input
-                v-model="modelForm.model"
-                type="text"
-                :disabled="!canMutate"
-                @input="onModelIdentityInput"
-              />
-            </BaseField>
-            <BaseField label="人设">
-              <textarea
-                v-model="modelForm.persona"
-                rows="3"
-                :disabled="!canMutate"
-                @input="noteModelInteraction"
-              />
-            </BaseField>
-            <label class="checkbox-row">
-              <input
-                v-model="modelForm.allowTransmission"
-                type="checkbox"
-                :disabled="!canMutate"
-                @change="onTransmissionChange"
-              />
-              允许本次请求向端点发送人设、获准私密记忆和当前会话内容
-            </label>
-            <BaseField label="API Key">
-              <input
-                v-model="modelForm.apiKeyInput"
-                type="password"
-                autocomplete="off"
-                :disabled="!canMutate"
-                @input="noteModelInteraction"
-                :placeholder="
-                  modelSettings?.hasApiKey
-                    ? '已保存本次进程凭据；留空表示保留'
-                    : '未配置；留空表示不使用'
-                "
-              />
-            </BaseField>
-            <label class="checkbox-row">
-              <input
-                v-model="modelForm.clearApiKey"
-                type="checkbox"
-                :disabled="!canMutate || modelForm.apiKeyInput.length > 0"
-                @change="noteModelInteraction"
-              />
-              本次不使用 / 清除 API Key（以空串显式替换）
-            </label>
-            <dl class="preset-facts">
-              <div class="buddy-detail-line">
-                <dt>类型</dt>
-                <dd>{{ activePresetType }}</dd>
+          <form class="card panel-form" aria-label="连接与发送许可" @submit.prevent="applyModelSettings">
+            <div class="card-h"><h3>连接与发送许可</h3></div>
+            <div class="card-b form-grid">
+              <BaseField label="端点">
+                <input
+                  v-model="modelForm.endpoint"
+                  class="input"
+                  type="url"
+                  placeholder="https://…/v1/chat/completions"
+                  :disabled="!canMutate"
+                  @input="onModelIdentityInput"
+                />
+              </BaseField>
+              <BaseField label="模型">
+                <input
+                  v-model="modelForm.model"
+                  class="input"
+                  type="text"
+                  :disabled="!canMutate"
+                  @input="onModelIdentityInput"
+                />
+              </BaseField>
+              <BaseField label="人设">
+                <textarea
+                  v-model="modelForm.persona"
+                  class="input"
+                  rows="3"
+                  :disabled="!canMutate"
+                  @input="noteModelInteraction"
+                />
+              </BaseField>
+              <BaseField label="API Key">
+                <input
+                  v-model="modelForm.apiKeyInput"
+                  class="input"
+                  type="password"
+                  autocomplete="off"
+                  :disabled="!canMutate"
+                  @input="noteModelInteraction"
+                  :placeholder="
+                    modelSettings?.hasApiKey
+                      ? '已保存本次进程凭据；留空表示保留'
+                      : '未配置；留空表示不使用'
+                  "
+                />
+              </BaseField>
+              <div class="mini-row">
+                <button
+                  type="button"
+                  class="mini-switch"
+                  role="switch"
+                  aria-label="清除 API Key"
+                  :aria-checked="modelForm.clearApiKey"
+                  :disabled="!canMutate || modelForm.apiKeyInput.length > 0"
+                  @click="toggleClearKey"
+                ></button>
+                <span>本次不使用 / 清除 API Key（以空串显式替换）</span>
               </div>
-              <div class="buddy-detail-line">
-                <dt>高级参数</dt>
-                <dd>{{ PRESET_ADVANCED_PARAMS_TEXT }}</dd>
-              </div>
-            </dl>
-            <p class="panel-note">
-              类型（协议）与高级参数属于宿主预设定义，configure_model 不接收这两项，因此本轮只读展示、不提交。
-            </p>
-            <p class="panel-note">API Key 只用于本次桌面宿主进程，不写入快照或本地存储；应用成功后密码框会清空。</p>
-            <p class="panel-note">配置 API Key 不等于允许外传；许可仅覆盖上方列出的内容。</p>
-            <div class="panel-actions">
-              <BaseButton
-                variant="quiet"
-                :disabled="!canMutate || !modelPanelDirty"
-                @click="resetModelForm"
+              <div
+                class="consent"
+                :class="{ on: modelForm.allowTransmission }"
+                data-testid="consent-transmission"
               >
-                放弃修改
-              </BaseButton>
-              <BaseButton variant="primary" type="submit" :disabled="!canMutate">应用配置</BaseButton>
+                <button
+                  type="button"
+                  class="switch"
+                  role="switch"
+                  aria-label="允许外传"
+                  :aria-checked="modelForm.allowTransmission"
+                  :disabled="!canMutate"
+                  @click="toggleTransmission"
+                ></button>
+                <div>
+                  <strong>允许{{ buddyLabel }}把以下内容发往「{{ boundPresetLabel }}」</strong>
+                  <ul>
+                    <li>伙伴人设</li>
+                    <li>获准注入的私密记忆</li>
+                    <li>当前会话内容</li>
+                  </ul>
+                  <p class="panel-note">许可只属于这位伙伴的本次进程；换预设或重启后需重新允许。</p>
+                </div>
+              </div>
+              <dl class="preset-facts">
+                <div class="buddy-detail-line">
+                  <dt>类型</dt>
+                  <dd>{{ activePresetType }}</dd>
+                </div>
+                <div class="buddy-detail-line">
+                  <dt>高级参数</dt>
+                  <dd>{{ PRESET_ADVANCED_PARAMS_TEXT }}</dd>
+                </div>
+              </dl>
+              <p class="panel-note">类型与高级参数属于预设定义，本页只读展示、不提交。</p>
+              <p class="panel-note">
+                API Key 只用于本次桌面应用进程，不写入会话存档或本地存储；应用成功后密码框会清空。
+              </p>
+              <p class="panel-note">配置 API Key 不等于允许外传；许可仅覆盖上方列出的内容。</p>
+              <div class="panel-actions">
+                <BaseButton
+                  variant="quiet"
+                  :disabled="!canMutate || !modelPanelDirty"
+                  @click="resetModelForm"
+                >
+                  放弃修改
+                </BaseButton>
+                <BaseButton variant="primary" type="submit" :disabled="!canMutate">应用配置</BaseButton>
+              </div>
             </div>
           </form>
 
-          <section class="panel-block">
-            <h3>知识库挂载</h3>
-            <EmptyState title="尚未开放">
-              <p>知识库维护与挂载属资源库后续阶段；此处不放置示例数据。</p>
-            </EmptyState>
+          <section class="card">
+            <div class="card-h"><h3>知识库</h3><span class="sp"></span><span class="panel-note">可查阅，不可写入</span></div>
+            <div class="card-b">
+              <EmptyState title="尚未开放">
+                <p>知识库维护与挂载将在资源库开放；此处不放置示例数据。</p>
+              </EmptyState>
+            </div>
           </section>
-          <section class="panel-block">
-            <h3>Skill 挂载</h3>
-            <EmptyState title="尚未开放">
-              <p>Skill 加载尚未接入；此处不放置示例数据。</p>
-            </EmptyState>
+          <section class="card">
+            <div class="card-h"><h3>Skill</h3></div>
+            <div class="card-b">
+              <EmptyState title="尚未开放">
+                <p>Skill 加载尚未接入；此处不放置示例数据。</p>
+              </EmptyState>
+            </div>
           </section>
-          <section class="panel-block">
-            <h3>工具挂载</h3>
-            <EmptyState title="尚未开放">
-              <p>工具执行属后续阶段；此处不放置示例数据。</p>
-            </EmptyState>
+          <section class="card">
+            <div class="card-h"><h3>工具权限</h3><span class="sp"></span><span class="panel-note">模型只能提议，执行由应用裁决并留回执</span></div>
+            <div class="card-b">
+              <EmptyState title="尚未开放">
+                <p>工具执行将在后续版本开放；此处不放置示例数据。</p>
+              </EmptyState>
+            </div>
           </section>
         </div>
       </section>
       <p v-else class="panel-closed-hint">
-        能力页对应的面板尚未打开；从侧栏重新进入「能力」即可恢复。
+        能力页对应的面板未打开；从侧栏重新进入「能力」即可恢复。
       </p>
       <NoteText class="ability-note">
         <template #icon>

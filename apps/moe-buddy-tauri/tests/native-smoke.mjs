@@ -179,19 +179,25 @@ const DOM_HELPERS = `(() => {
       return Array.from(document.querySelectorAll('.memory-list li'))
         .find((node) => this.norm(node.textContent).includes(text)) || null;
     },
-    allowTransmissionCheckbox() {
-      const label = Array.from(document.querySelectorAll('label'))
-        .find((node) => {
-          const text = this.norm(node.textContent);
-          return text.includes('允许')
-            && (text.includes('发送') || text.includes('外传'))
-            && node.querySelector('input[type="checkbox"]') !== null;
-        });
-      return label ? label.querySelector('input[type="checkbox"]') : null;
+    allowTransmissionSwitch() {
+      // v2-R：外传许可渲染为 .consent 内的 role=switch 按钮，状态读 aria-checked，
+      // 不再是 label 包裹的原生复选框。
+      return document.querySelector('[data-testid="consent-transmission"] button[role="switch"]')
+        || Array.from(document.querySelectorAll('button[role="switch"]'))
+          .find((node) => ['允许外传', '外传', '发送'].includes(node.getAttribute('aria-label') || ''))
+        || null;
+    },
+    allowTransmissionSwitchChecked() {
+      const state = this.allowTransmissionSwitch()?.getAttribute('aria-checked');
+      return state === null || state === undefined ? null : state === 'true';
     },
     allowTransmissionLabel() {
-      const checkbox = this.allowTransmissionCheckbox();
-      return checkbox?.closest('label')?.innerText ?? null;
+      // v2-R：许可控件的可达文案 = .consent 卡片正文 + 开关自身的 aria-label。
+      const consent = document.querySelector('[data-testid="consent-transmission"]');
+      const control = this.allowTransmissionSwitch();
+      const parts = [consent?.innerText ?? '', control?.getAttribute('aria-label') ?? '']
+        .filter((part) => part.length > 0);
+      return parts.length > 0 ? parts.join('\\n') : null;
     },
     nativeWindowVisible() {
       return document.visibilityState !== 'hidden';
@@ -1252,7 +1258,7 @@ async function scenarioModelAndChat(instance, model) {
     await cdp.typeInto(C('API Key'), 'synthetic-smoke-key');
     await cdp.clickElement(B('应用配置'));
     await cdp.waitFor(
-      `__smoke.panelText().includes('模型配置已应用到桌面宿主')`,
+      `__smoke.panelText().includes('模型配置已应用')`,
       10_000,
       'model apply success notice',
     );
@@ -1289,12 +1295,13 @@ async function scenarioModelAndChat(instance, model) {
     };
   });
 
-  await check('ui.permission-copy-covers-scope', '发送许可文案覆盖人设、获准私密记忆与当前会话', async () => {
+  await check('ui.permission-copy-covers-scope', '外传许可文案覆盖人设、获准私密记忆与当前会话', async () => {
     const text = await panelText(cdp);
     const label = await cdp.evaluate(`__smoke.allowTransmissionLabel()`);
-    ensure(label !== null, 'transmission permission checkbox has no label', { text });
+    ensure(label !== null, 'transmission permission control has no readable copy', { text });
     ensure(label.includes('允许'), 'permission control copy does not state the grant', { label });
-    ensure(label.includes('发送'), 'permission control copy does not state transmission', { label });
+    // v2 控件文案用「外传」（开关 aria-label「允许外传」），范围句用「发往」。
+    ensure(/发送|外传/.test(label), 'permission control copy does not state transmission', { label });
     ensure(label.includes('人设'), 'permission control copy does not mention persona', { label });
     ensure(label.includes('记忆'), 'permission control copy does not mention private memories', { label });
     ensure(label.includes('会话'), 'permission control copy does not mention the current session', { label });
@@ -1346,12 +1353,12 @@ async function scenarioModelAndChat(instance, model) {
     };
   });
 
-  await check('net.consent-granted-retains-process-key', '通过真实复选框授予发送许可并用进程密钥应用', async () => {
+  await check('net.consent-granted-retains-process-key', '通过真实外传开关授予发送许可并用进程密钥应用', async () => {
     await openPanel(instance, '模型与预设');
-    await cdp.waitFor(`__smoke.allowTransmissionCheckbox() !== null`, 3_000, 'consent checkbox');
-    const wasChecked = await cdp.evaluate(`__smoke.allowTransmissionCheckbox().checked`);
-    if (!wasChecked) await cdp.clickElement(`__smoke.allowTransmissionCheckbox()`);
-    await cdp.waitFor(`__smoke.allowTransmissionCheckbox().checked === true`, 2_000, 'consent checked');
+    await cdp.waitFor(`__smoke.allowTransmissionSwitch() !== null`, 3_000, 'consent switch');
+    const wasChecked = await cdp.evaluate(`__smoke.allowTransmissionSwitchChecked()`);
+    if (wasChecked !== true) await cdp.clickElement(`__smoke.allowTransmissionSwitch()`);
+    await cdp.waitFor(`__smoke.allowTransmissionSwitchChecked() === true`, 2_000, 'consent checked');
     await cdp.clickElement(B('应用配置'));
     await cdp.waitFor(
       `__smoke.statusText().includes('允许外传')`,
@@ -2111,19 +2118,19 @@ async function configureModelViaDom(instance, { endpoint, model, persona, apiKey
   await cdp.typeInto(C('模型'), model);
   await cdp.typeInto(C('人设'), persona);
   if (apiKey !== undefined) await cdp.typeInto(C('API Key'), apiKey);
-  const checked = await cdp.evaluate(`__smoke.allowTransmissionCheckbox()?.checked ?? null`);
-  ensure(checked !== null, 'transmission permission checkbox missing');
+  const checked = await cdp.evaluate(`__smoke.allowTransmissionSwitchChecked()`);
+  ensure(checked !== null, 'transmission permission switch missing');
   if (checked !== allowTransmission) {
-    await cdp.clickElement(`__smoke.allowTransmissionCheckbox()`);
+    await cdp.clickElement(`__smoke.allowTransmissionSwitch()`);
     await cdp.waitFor(
-      `__smoke.allowTransmissionCheckbox().checked === ${allowTransmission ? 'true' : 'false'}`,
+      `__smoke.allowTransmissionSwitchChecked() === ${allowTransmission ? 'true' : 'false'}`,
       3_000,
-      'transmission permission checkbox state',
+      'transmission permission switch state',
     );
   }
   await cdp.clickElement(B('应用配置'));
   await cdp.waitFor(
-    `__smoke.panelText().includes('模型配置已应用到桌面宿主')`,
+    `__smoke.panelText().includes('模型配置已应用')`,
     10_000,
     'model apply success notice',
   );
@@ -2460,9 +2467,16 @@ async function scenarioBuddyLifecycle(instance, model) {
         { identity: await cdp.evaluate(`__smoke.buddyIdentity()`), page: await cdp.evaluate(`__smoke.currentPage()`) },
       );
       await openPanel(instance, '模型与预设');
+      const abilityText = await panelText(cdp);
       ensure(
-        (await panelText(cdp)).includes('发送许可'),
+        abilityText.includes('发送许可'),
         'ability page does not state that credentials/transmission are per buddy',
+      );
+      // P3 整改：补回 Key 状态文案断言（能力页 panel-status 的凭据状态行）。
+      ensure(
+        /本次进程(已有|没有) API Key/.test(abilityText),
+        'ability page does not show the per-process API Key status copy',
+        { abilityText: abilityText.slice(0, 300) },
       );
       await navigatePage(cdp, 'profile');
       buddyAId = snapshot.activeBuddyId;
@@ -3500,7 +3514,7 @@ async function scenarioSessionLifecycle(instance, model) {
       );
       const switchAlert = await cdp.evaluate(`__smoke.alerts()`);
       ensure(
-        switchAlert.includes('草稿尚未同步到桌面宿主')
+        switchAlert.includes('草稿尚未同步')
           && switchAlert.includes('本次会话操作已取消')
           && switchAlert.includes('草稿已保留'),
         'failed draft sync alert did not report cancellation and retained draft',
@@ -4053,7 +4067,7 @@ async function scenarioSaveFailure(instance, model) {
       await cdp.typeInto(C('端点'), blockedEndpoint);
       await cdp.typeInto(C('API Key'), 'synthetic-blocked-key');
       ensure(
-        (await cdp.evaluate(`__smoke.allowTransmissionCheckbox()?.checked`)) === false,
+        (await cdp.evaluate(`__smoke.allowTransmissionSwitchChecked()`)) === false,
         'blocked save test should keep transmission off',
       );
       await cdp.clickElement(B('应用配置'));
@@ -4065,7 +4079,7 @@ async function scenarioSaveFailure(instance, model) {
       const evidence = {
         errorText: await cdp.evaluate(`__smoke.alerts()`),
         statusText: await cdp.evaluate(`__smoke.statuses()`),
-        successNotice: (await panelText(cdp)).includes('模型配置已应用到桌面宿主'),
+        successNotice: (await panelText(cdp)).includes('模型配置已应用'),
         baselineEndpoint: baselineModel.endpoint,
         blockedEndpoint,
       };
@@ -4187,7 +4201,7 @@ async function scenarioPublishFailure(instance, model) {
       await cdp.typeInto(C('端点'), blockedEndpoint);
       await cdp.typeInto(C('API Key'), 'synthetic-publish-key');
       ensure(
-        (await cdp.evaluate(`__smoke.allowTransmissionCheckbox()?.checked`)) === false,
+        (await cdp.evaluate(`__smoke.allowTransmissionSwitchChecked()`)) === false,
         'publish failure test should keep transmission off',
       );
       await cdp.clickElement(B('应用配置'));
@@ -5797,6 +5811,34 @@ async function connectFloatup(instance, needle) {
   return cdp;
 }
 
+/**
+ * 跨窗主题的根节点读数：html 的 data-theme 与内联 --h/--cm；
+ * 主窗的 --h/--cm 挂在 .themed 容器上，一并带回供对比。
+ */
+const WINDOW_THEME_EXPR = `(() => {
+  const root = document.documentElement;
+  const themed = document.querySelector('.themed');
+  return {
+    window: root.dataset.window ?? null,
+    theme: root.dataset.theme ?? null,
+    h: root.style.getPropertyValue('--h').trim(),
+    cm: root.style.getPropertyValue('--cm').trim(),
+    mainH: themed === null ? null : themed.style.getPropertyValue('--h').trim(),
+    mainCm: themed === null ? null : themed.style.getPropertyValue('--cm').trim(),
+  };
+})()`;
+
+/** html/body/#app 的计算背景色；浮窗三处都必须透明。 */
+const FLOATUP_BACKGROUND_EXPR = `(() => {
+  const backgroundOf = (node) => (node === null ? null : getComputedStyle(node).backgroundColor);
+  return {
+    window: document.documentElement.dataset.window ?? null,
+    html: backgroundOf(document.documentElement),
+    body: backgroundOf(document.body),
+    app: backgroundOf(document.getElementById('app')),
+  };
+})()`;
+
 async function clickPet(instance, petCdp, { double = false, right = false } = {}) {
   const point = await petCdp.evaluate(`(() => {
     const canvas = document.querySelector('.pet-canvas');
@@ -5886,17 +5928,44 @@ async function scenarioDesktopFloatups(instance, model) {
   );
 
   await check(
+    'floatups.floatup-window-background-transparent',
+    '视觉整改单④：气泡与菜单窗的 html/body/#app 计算背景全透明，真实窗口露出桌面底色',
+    async () => {
+      const states = {
+        bubble: await bubbleCdp.evaluate(FLOATUP_BACKGROUND_EXPR),
+        menu: await menuCdp.evaluate(FLOATUP_BACKGROUND_EXPR),
+      };
+      for (const [expected, state] of [['bubble', states.bubble], ['menu', states.menu]]) {
+        ensure(state.window === expected, `${expected} window must address its own document`, state);
+        for (const part of ['html', 'body', 'app']) {
+          ensure(
+            state[part] === 'rgba(0, 0, 0, 0)',
+            `${expected} ${part} background must be fully transparent`,
+            state,
+          );
+        }
+      }
+      return states;
+    },
+  );
+
+  await check(
     'floatups.single-click-no-op-double-click-opens-bubble',
     '宠物窗单击无动作；双击打开气泡并按工作区定位，宠物保持可见',
     async () => {
       const petBefore = await windowRect(instance, 'Moe Buddy Pet');
+      // 主窗此刻可能本就可见（新实例启动即显示）：「单击不抬起主窗」的正确
+      // 不变式是可见性不变，而不是恒为隐藏。
+      const mainVisibleBefore = await mainWindowVisible(instance);
       await clickPet(instance, petCdp);
       await sleep(400);
       const afterSingle = await windowRect(instance, BUBBLE_TITLE);
       ensure(afterSingle.visible === false, 'single click must not open the bubble', afterSingle);
+      const mainVisibleAfter = await mainWindowVisible(instance);
       ensure(
-        (await mainWindowVisible(instance)) === false || true,
-        'single click must not raise the main window either',
+        mainVisibleAfter === mainVisibleBefore,
+        'single click must not raise or hide the main window',
+        { before: mainVisibleBefore, after: mainVisibleAfter },
       );
 
       await clickPet(instance, petCdp, { double: true });
@@ -6336,10 +6405,96 @@ async function scenarioDesktopFloatups(instance, model) {
   );
 
   await check(
-    'floatups.revoked-bubble-clears-and-late-replies-die',
-    '撤权后气泡清空禁用、迟到回包不复活；菜单只剩控制中心与退出可达',
+    'floatups.cross-window-theme-follows-main',
+    '跨窗主题：主窗切换深浅色与伙伴后，pet/bubble/menu 的 html data-theme 与 --h/--cm 定向跟随主窗',
     async () => {
-      // 全局撤权入口在主窗侧栏（既有确认链）。
+      const mainStart = await instance.cdp.evaluate(WINDOW_THEME_EXPR);
+      ensure(mainStart.theme === 'light' || mainStart.theme === 'dark', 'main window must carry an explicit data-theme', mainStart);
+      // 启动期主窗已上报一次：三窗根节点应与主窗当前值一致。
+      const followMain = async (label, expected) => {
+        const deadline = Date.now() + 8_000;
+        let last = null;
+        while (Date.now() < deadline) {
+          last = {
+            pet: await petCdp.evaluate(WINDOW_THEME_EXPR),
+            bubble: await bubbleCdp.evaluate(WINDOW_THEME_EXPR),
+            menu: await menuCdp.evaluate(WINDOW_THEME_EXPR),
+          };
+          const followed = Object.values(last).every(
+            (state) => state.theme === expected.theme && state.h === expected.h && state.cm === expected.cm,
+          );
+          if (followed) return last;
+          await sleep(150);
+        }
+        throw new Error(
+          `${label}: pet/bubble/menu theme did not follow the main window; expected=${JSON.stringify(expected)} last=${JSON.stringify(last)}`,
+        );
+      };
+      const startup = await followMain('startup theme', {
+        theme: mainStart.theme,
+        h: mainStart.mainH,
+        cm: mainStart.mainCm,
+      });
+
+      // 深浅色：顶栏按钮只改主窗呈现状态；主窗经 prototype_theme 上报、宿主定向转发。
+      await instance.cdp.clickElement('[data-testid="theme-toggle"]');
+      const flipped = mainStart.theme === 'dark' ? 'light' : 'dark';
+      await instance.cdp.waitFor(
+        `document.documentElement.dataset.theme === ${JSON.stringify(flipped)}`,
+        5_000,
+        'main window theme toggle',
+      );
+      const afterToggle = await instance.cdp.evaluate(WINDOW_THEME_EXPR);
+      ensure(afterToggle.theme === flipped, 'main window did not flip data-theme', afterToggle);
+      const toggled = await followMain('theme toggle', {
+        theme: afterToggle.theme,
+        h: afterToggle.mainH,
+        cm: afterToggle.mainCm,
+      });
+
+      // 切换伙伴：新建一位伙伴，主窗缺省色相按稳定 ID 派生；三窗跟随新 --h/--cm。
+      await navigatePage(instance.cdp, 'profile');
+      const beforeCreate = await readSnapshot(instance.cdp);
+      await instance.cdp.clickElement(`__smoke.buddyAction('新建伙伴')`);
+      await instance.cdp.waitFor(`__smoke.buddyForm('新建伙伴') !== null`, 5_000, 'theme buddy create form');
+      await instance.cdp.typeInto(`__smoke.buddyControl('新建伙伴', '伙伴名称')`, `主题伙伴-${Date.now().toString(36)}`);
+      await instance.cdp.typeInto(`__smoke.buddyControl('新建伙伴', '伙伴人设')`, 'synthetic cross-window theme persona');
+      await instance.cdp.clickElement(`__smoke.buddyFormButton('新建伙伴', '创建伙伴')`);
+      await waitForSnapshot(
+        instance.cdp,
+        (state) => state.activeBuddyId !== beforeCreate.activeBuddyId,
+        15_000,
+        'theme buddy created and selected',
+      );
+      try {
+        const afterCreate = await instance.cdp.evaluate(WINDOW_THEME_EXPR);
+        const followed = await followMain('buddy switch', {
+          theme: afterCreate.theme,
+          h: afterCreate.mainH,
+          cm: afterCreate.mainCm,
+        });
+        return {
+          startupTheme: startup.pet.theme,
+          afterToggleTheme: toggled.pet.theme,
+          hueBefore: mainStart.mainH,
+          hueAfter: afterCreate.mainH,
+          hueChanged: mainStart.mainH !== afterCreate.mainH,
+          pet: followed.pet,
+        };
+      } finally {
+        await closeBuddyFormsIfOpen(instance.cdp).catch(() => {});
+      }
+    },
+  );
+
+  await check(
+    'floatups.revoked-bubble-clears-and-late-replies-die',
+    '撤权时在线的气泡转为「授权已撤回」末态；撤权后重开气泡被拒绝；迟到回包不复活；菜单只剩控制中心与退出可达',
+    async () => {
+      // open_bubble 的 PrepareChatPanel 前置在撤权后拒绝（P2-1 不变式），
+      // 所以先在撤权前打开气泡，再经全局撤权入口（主窗侧栏确认链）撤权。
+      await clickPet(instance, petCdp, { double: true });
+      ensure(await waitForWindowVisible(instance, BUBBLE_TITLE, true) !== null, 'bubble must open before revoke');
       await instance.cdp.clickElement('[data-testid="revoke-authorization"]');
       await instance.cdp.waitFor(
         `document.querySelector('[aria-label="撤回授权确认"]') !== null`,
@@ -6351,9 +6506,7 @@ async function scenarioDesktopFloatups(instance, model) {
       );
       await waitForSnapshot(instance.cdp, (state) => state.revoked === true, 10_000, 'revocation');
 
-      // 气泡：重开后只显示「授权已撤回」，输入禁用。
-      await clickPet(instance, petCdp, { double: true });
-      ensure(await waitForWindowVisible(instance, BUBBLE_TITLE, true) !== null, 'bubble must reopen after revoke');
+      // 在线气泡刷新为撤权末态：只显示「授权已撤回」，输入禁用。
       await bubbleCdp.waitFor(
         `document.querySelector('.revoked')?.innerText.includes('授权已撤回')`,
         8_000,
@@ -6363,6 +6516,25 @@ async function scenarioDesktopFloatups(instance, model) {
         await bubbleCdp.evaluate(`document.querySelector('#bubble-input').disabled === true`),
         'bubble input must be disabled after revocation',
       );
+      ensure(await waitForBubbleRoot(bubbleCdp, true), 'revoked bubble stays readable');
+
+      // 撤权后重开被拒绝：先经菜单互斥收起气泡，再双击不得重开，拒绝在宠物窗显形。
+      await clickPet(instance, petCdp, { right: true });
+      ensure(await waitForWindowVisible(instance, BUBBLE_TITLE, false) !== null, 'menu must collapse the revoked bubble');
+      ensure(await waitForMenuRoot(menuCdp, true), 'menu must open after revoke');
+      await sendKey(menuCdp, 'Escape', 'Escape', 27);
+      ensure(await waitForMenuRoot(menuCdp, false), 'menu must close after Esc');
+      await clickPet(instance, petCdp, { double: true });
+      await petCdp.waitFor(
+        `(document.querySelector('.pet-error')?.innerText ?? '').includes('打开快捷聊天失败')`,
+        5_000,
+        'rejected bubble reopen surfaced on the pet',
+      );
+      ensure(
+        await waitForWindowVisible(instance, BUBBLE_TITLE, false, 1_500) !== null,
+        'revoked open_bubble must not reopen the bubble',
+      );
+
       // 迟到的发送被宿主拒绝，不复活任何内容。
       const context = buddyContextOf(await readSnapshot(instance.cdp));
       const late = await bubbleCdp.invoke('prototype_dispatch', {
@@ -6379,7 +6551,6 @@ async function scenarioDesktopFloatups(instance, model) {
         'late bubble send must stay rejected with a narrowed reply',
         late,
       );
-      ensure(await waitForBubbleRoot(bubbleCdp, true), 'revoked bubble stays readable');
 
       // 菜单：只剩控制中心与退出可达。
       await clickPet(instance, petCdp, { right: true });
@@ -6390,6 +6561,28 @@ async function scenarioDesktopFloatups(instance, model) {
       })()`);
       ensure(reachable.includes('control') && reachable.includes('quit'), 'control and quit must stay reachable', reachable);
       ensure(reachable.length === 2, 'revoked menu must keep exactly two reachable entries', reachable);
+
+      // 撤权后宿主统一下发默认主题：三窗回到令牌基准——无 data-theme、无内联 --h/--cm。
+      const resetDeadline = Date.now() + 8_000;
+      let reset = null;
+      while (Date.now() < resetDeadline) {
+        reset = {
+          pet: await petCdp.evaluate(WINDOW_THEME_EXPR),
+          bubble: await bubbleCdp.evaluate(WINDOW_THEME_EXPR),
+          menu: await menuCdp.evaluate(WINDOW_THEME_EXPR),
+        };
+        if (
+          Object.values(reset).every((state) => state.theme === null && state.h === '' && state.cm === '')
+        ) {
+          break;
+        }
+        await sleep(150);
+      }
+      ensure(
+        Object.values(reset).every((state) => state.theme === null && state.h === '' && state.cm === ''),
+        'revocation must restore the default theme in pet/bubble/menu',
+        reset,
+      );
     },
   );
 

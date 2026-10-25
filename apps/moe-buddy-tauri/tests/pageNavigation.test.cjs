@@ -637,8 +637,9 @@ test('模板契约：说明性小字归位 .panel-note，剩余 p.muted 均在�
   assert.match(view, /\.panel-note\s*\{[^}]*line-height:\s*1\.8/, '.panel-note 必须带 1.8 行高');
 
   // 原先裸 14px 的说明行必须改为 .panel-note。
-  assert.ok(
-    template.includes('<p class="panel-note">API Key 只用于本次桌面宿主进程'),
+  assert.match(
+    template,
+    /<p class="panel-note">\s*API Key 只用于本次桌面应用进程/,
     'API Key 凭据说明应为说明字样式',
   );
   assert.ok(
@@ -654,7 +655,7 @@ test('模板契约：说明性小字归位 .panel-note，剩余 p.muted 均在�
     '改名表单说明应为说明字样式',
   );
   assert.ok(
-    template.includes('<p class="panel-note">只展示宿主授权的有界诊断'),
+    template.includes('<p class="panel-note">只展示已获授权的有界诊断'),
     '诊断页引言说明应为说明字样式',
   );
 
@@ -671,8 +672,8 @@ test('模板契约：说明性小字归位 .panel-note，剩余 p.muted 均在�
     // 撤权后替代素材面板的状态占位行。
     '<p v-else class="muted">授权已撤回，素材面板不可用。',
     // 面板未开的页面占位：.panel-closed-hint 已有 margin 0，属状态占位。
-    '<p v-else class="muted panel-closed-hint">记忆面板尚未打开；从侧栏重新进入「记忆」即可恢复。',
-    '<p v-else class="muted panel-closed-hint">运行诊断面板尚未打开；从侧栏重新进入「运行诊断」即可恢复。',
+    '<p v-else class="muted panel-closed-hint">记忆面板未打开；从侧栏重新进入「记忆」即可恢复。',
+    '<p v-else class="muted panel-closed-hint">运行诊断面板未打开；从侧栏重新进入「运行诊断」即可恢复。',
     // 诊断页脚注：容器 .diagnostics-foot p 已收口（11px、margin 0）。
     '<p class="muted">可使用侧栏「退出应用」结束本次使用，或「撤回授权」清空当前展示与草稿；撤权后不能在此重新授权。',
   ];
