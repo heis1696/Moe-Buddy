@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -9,10 +9,10 @@ use moe_memory_core::{
 };
 
 use crate::{
-    ChannelId, ChannelScope, GatewayError, InteractionId, PresetId, PresetPurpose, PresetRegistry,
-    PresetVersion, ReplyTarget, RequestIsolation, SessionAccess, SessionId, SessionRuntime,
-    SessionSnapshot, StagedEvent, TerminalReceipt, TerminalState, TrustedIngress, TrustedRequest,
-    validation,
+    ChannelId, ChannelScope, ExtensionValue, GatewayError, InteractionId, PresetId, PresetPurpose,
+    PresetRegistry, PresetVersion, ReplyTarget, RequestIsolation, SessionAccess, SessionId,
+    SessionRuntime, SessionSnapshot, StagedEvent, TerminalReceipt, TerminalState, TrustedIngress,
+    TrustedRequest, validation,
 };
 
 static NEXT_AGENT_RUNTIME: AtomicU64 = AtomicU64::new(1);
@@ -508,6 +508,7 @@ impl AgentRuntime {
         let input = ExternalInput {
             endpoint: preset.config().endpoint().to_owned(),
             model: preset.config().default_model().to_owned(),
+            parameters: preset.config().extensions().clone(),
             persona: context
                 .identity()
                 .ok_or(AgentError::PersonaUnavailable)?
@@ -784,6 +785,8 @@ impl fmt::Debug for AgentDelivery {
 pub struct ExternalInput {
     endpoint: String,
     model: String,
+    /// 使用处选定的受支持参数，随同一份预设配置校验；不含身份、上下文或鉴权字段。
+    parameters: BTreeMap<String, ExtensionValue>,
     persona: String,
     memory: Vec<String>,
     conversation: Vec<StagedEvent>,
@@ -794,6 +797,10 @@ impl ExternalInput {
     }
     pub fn model(&self) -> &str {
         &self.model
+    }
+    /// 本次请求实际命中的受支持参数；按名称有序，传输不得改写或丢弃。
+    pub fn parameters(&self) -> &BTreeMap<String, ExtensionValue> {
+        &self.parameters
     }
     pub fn persona(&self) -> &str {
         &self.persona

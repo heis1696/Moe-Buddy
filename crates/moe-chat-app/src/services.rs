@@ -30,8 +30,8 @@ use moe_memory_core::{
 };
 
 use crate::contract::{
-    ChatMessage, ChatSnapshot, ChatStatus, ChatTurnProgress, DiagnosticSnapshot, MemorySnapshot,
-    MessageRole, ParsedReply, PlainTextReplyParser, PresetSnapshot, ReplyParser,
+    ChatMessage, ChatSnapshot, ChatStatus, ChatTurnProgress, ChatUsageSettings, DiagnosticSnapshot,
+    MemorySnapshot, MessageRole, ParsedReply, PlainTextReplyParser, PresetSnapshot, ReplyParser,
 };
 use crate::error::AppError;
 use turn::ChatTurn;
@@ -126,6 +126,8 @@ pub(crate) struct ChatCore {
     settings_version: u64,
     persona_version: u64,
     persona_text: String,
+    /// 当前生效的解析后聊天用途配置；未配置模型时为 `None`。
+    chat_usage: Option<ChatUsageSettings>,
     history_store: Option<(
         Box<dyn crate::ChatHistory>,
         TrustedRequest,
@@ -367,6 +369,7 @@ impl ChatCore {
             settings_version: model_version.saturating_sub(1).max(1),
             persona_version,
             persona_text: persona_text.to_owned(),
+            chat_usage: None,
             history_store: None,
             last_storage_receipts: crate::HistoryCommitReceipts::default(),
             cold_history_grants: BTreeMap::new(),
@@ -1108,6 +1111,7 @@ impl ChatCore {
         self.last_parsed_reply = None;
         self.transmission_allowed = false;
         self.pending_disposition = None;
+        self.chat_usage = None;
         self.chat_history.messages.clear();
         self.chat_history.status = ChatStatus::Ready;
         self.chat_history.failure = None;
@@ -1136,6 +1140,11 @@ impl ChatCore {
     /// 配置；当前绑定与解析始终走真实注册表。
     pub(crate) fn preset_catalog(&self) -> Vec<PresetSnapshot> {
         self.preset_catalog.clone()
+    }
+
+    /// 当前生效的解析后聊天用途配置（非秘密）；未配置模型时为 `None`。
+    pub(crate) fn chat_usage_settings(&self) -> Option<ChatUsageSettings> {
+        self.chat_usage.clone()
     }
 
     /// 一轮文字聊天：由应用层组合器通过 `WorkflowRuntime` 实际推进

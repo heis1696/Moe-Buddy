@@ -43,8 +43,8 @@ pub use moe_workflow_core::{
     WorkflowStepProgress, WorkflowStepStatus,
 };
 pub use preset::{
-    CredentialRef, ExtensionValue, PresetConfig, PresetId, PresetPurpose, PresetRegistry,
-    PresetVersion, ResolvedPreset,
+    ConnectionConfig, CredentialRef, EndpointKind, ExtensionValue, PresetConfig, PresetId,
+    PresetPurpose, PresetRegistry, PresetVersion, ResolvedPreset,
 };
 pub use session::{
     BatchAcknowledgement, BatchProgress, BatchTicket, EventId, EventRole, HostEventId,

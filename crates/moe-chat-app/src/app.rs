@@ -103,6 +103,14 @@ pub struct ChatApplication {
 }
 
 impl ChatApplication {
+    /// Read the current non-secret preset directory for trusted host adapters.
+    ///
+    /// This is a snapshot of the configuration currently published by the
+    /// application. It does not expose credentials or grant transmission.
+    pub fn preset_catalog(&self) -> Vec<crate::PresetSnapshot> {
+        self.core.borrow().preset_catalog()
+    }
+
     /// Enable explicit host history persistence before admitting any messages.
     pub fn enable_history(
         &mut self,
@@ -213,13 +221,31 @@ impl ChatApplication {
         persona_revision: u64,
         preset_id: &str,
     ) -> Result<(), AppError> {
+        self.apply_binding(|core| {
+            core.configure_model_binding(settings, model_revision, persona_revision, preset_id)
+        })
+    }
+
+    /// Bind a resolved chat usage at its trusted profile versions: the protocol
+    /// and complete request path come from the referenced connection or the
+    /// legacy inline endpoint; model and parameters belong to the usage.
+    pub fn configure_usage_binding(
+        &mut self,
+        usage: &crate::ChatUsageSettings,
+        model_revision: u64,
+        persona_revision: u64,
+    ) -> Result<(), AppError> {
+        self.apply_binding(|core| {
+            core.configure_usage_binding(usage, model_revision, persona_revision)
+        })
+    }
+
+    fn apply_binding(
+        &mut self,
+        apply: impl FnOnce(&mut ChatCore) -> Result<(), AppError>,
+    ) -> Result<(), AppError> {
         let next_revision = self.checked_revision()?;
-        self.core.borrow_mut().configure_model_binding(
-            settings,
-            model_revision,
-            persona_revision,
-            preset_id,
-        )?;
+        apply(&mut self.core.borrow_mut())?;
         if self.handles[INDEX_PRESETS]
             .as_ref()
             .and_then(|handle| self.ui.get(handle))
@@ -229,6 +255,25 @@ impl ChatApplication {
         }
         self.revision = next_revision;
         Ok(())
+    }
+
+    /// Currently effective, non-secret chat usage settings; `None` until a
+    /// model is configured. The consent flag reflects this process only.
+    pub fn chat_usage_settings(&self) -> Option<crate::ChatUsageSettings> {
+        self.core.borrow().chat_usage_settings()
+    }
+
+    /// Validate a resolved usage binding without changing memory, permissions, or UI state.
+    pub fn preflight_usage_binding(
+        &self,
+        usage: &crate::ChatUsageSettings,
+        model_revision: u64,
+        persona_revision: u64,
+    ) -> Result<(), AppError> {
+        self.checked_revision()?;
+        self.core
+            .borrow()
+            .preflight_usage_binding(usage, model_revision, persona_revision)
     }
 
     /// Validate a persisted binding without changing memory, permissions, or UI state.

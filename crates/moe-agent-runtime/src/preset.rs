@@ -131,10 +131,183 @@ impl PresetConfig {
     }
 }
 
+impl PresetConfig {
+    /// 校验使用处的受支持参数：显式允许集合及类型/范围；未审核的参数拒绝，
+    /// 不静默忽略。身份、上下文、模型、messages、tools、stream、headers、端点
+    /// 和鉴权等宿主字段不能由参数覆盖。
+    pub fn validate_parameters(
+        parameters: &BTreeMap<String, ExtensionValue>,
+    ) -> Result<(), GatewayError> {
+        validate_extensions(parameters)
+    }
+}
+
 impl fmt::Debug for PresetConfig {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("PresetConfig([redacted])")
     }
+}
+
+/// 已适配聊天请求路径解析的协议；其余协议显式拒绝，不按相似协议推断。
+const CHAT_PROTOCOL: &str = "openai-compatible";
+const CHAT_COMPLETIONS_PATH: &str = "/chat/completions";
+/// 服务地址的字节上限；服务根地址还要为解析出的聊天路径留出余量。
+const MAX_ENDPOINT_BYTES: usize = 2_048;
+
+/// 连接服务地址的种类，决定一次聊天请求的完整路径如何得到。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndpointKind {
+    /// 历史完整端点：原样作为请求地址，永不追加路径。
+    Complete,
+    /// 服务根地址：由运行层按协议解析聊天请求路径。
+    ServiceRoot,
+}
+
+impl EndpointKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Complete => "complete",
+            Self::ServiceRoot => "service_root",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "complete" => Some(Self::Complete),
+            "service_root" => Some(Self::ServiceRoot),
+            _ => None,
+        }
+    }
+}
+
+/// 应用级连接预设的非秘密配置：名称、协议、服务地址及地址种类。
+///
+/// 连接不拥有模型和参数，它们属于各使用处；凭据由宿主按连接另行保管，
+/// 不进入本配置。`Debug` 输出整份脱敏。
+#[derive(Clone, PartialEq)]
+pub struct ConnectionConfig {
+    display_name: String,
+    protocol: String,
+    endpoint: String,
+    endpoint_kind: EndpointKind,
+}
+
+impl ConnectionConfig {
+    pub fn new(
+        display_name: impl Into<String>,
+        protocol: impl Into<String>,
+        endpoint: impl Into<String>,
+        endpoint_kind: EndpointKind,
+    ) -> Result<Self, GatewayError> {
+        let display_name = display_name.into();
+        let protocol = protocol.into();
+        let endpoint = endpoint.into();
+        validation::text(&display_name, 128)?;
+        validation::identifier(&protocol)?;
+        validate_endpoint(&endpoint)?;
+        let (_, _, path) =
+            split_endpoint(&endpoint).ok_or(GatewayError::InvalidInput("invalid endpoint"))?;
+        if endpoint_kind == EndpointKind::ServiceRoot && is_complete_chat_path(path) {
+            return Err(GatewayError::InvalidInput(
+                "service root must not be a complete chat endpoint",
+            ));
+        }
+        // 解析出的完整路径必须仍是合法端点，否则引用它的用途无法绑定。
+        if endpoint_kind == EndpointKind::ServiceRoot
+            && endpoint.len() + CHAT_COMPLETIONS_PATH.len() > MAX_ENDPOINT_BYTES
+        {
+            return Err(GatewayError::InvalidInput(
+                "service root leaves no room for the chat path",
+            ));
+        }
+        Ok(Self {
+            display_name,
+            protocol,
+            endpoint,
+            endpoint_kind,
+        })
+    }
+
+    pub fn display_name(&self) -> &str {
+        &self.display_name
+    }
+
+    pub fn protocol(&self) -> &str {
+        &self.protocol
+    }
+
+    /// 保存的服务地址；完整请求路径以 [`Self::chat_endpoint`] 为准。
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+
+    pub fn endpoint_kind(&self) -> EndpointKind {
+        self.endpoint_kind
+    }
+
+    /// 把服务地址解析为一次完整聊天请求路径。
+    ///
+    /// 历史完整端点原样返回；服务根地址按协议追加聊天路径，尾随斜杠不重复。
+    /// 地址合法不等于获准联网，本方法不做 DNS 或可用性探测。
+    pub fn chat_endpoint(&self) -> Result<String, GatewayError> {
+        match self.endpoint_kind {
+            EndpointKind::Complete => Ok(self.endpoint.clone()),
+            EndpointKind::ServiceRoot => {
+                if self.protocol != CHAT_PROTOCOL {
+                    return Err(GatewayError::UnsupportedCapability);
+                }
+                let (scheme, authority, path) = split_endpoint(&self.endpoint)
+                    .ok_or(GatewayError::InvalidInput("invalid endpoint"))?;
+                let root = path.trim_end_matches('/');
+                Ok(format!(
+                    "{scheme}://{authority}{root}{CHAT_COMPLETIONS_PATH}"
+                ))
+            }
+        }
+    }
+
+    /// 与使用处选定的模型、受支持参数合成既有聊天预设配置。
+    pub fn resolve_chat(
+        &self,
+        model: &str,
+        parameters: BTreeMap<String, ExtensionValue>,
+    ) -> Result<PresetConfig, GatewayError> {
+        PresetConfig::new(
+            self.display_name.clone(),
+            self.protocol.clone(),
+            self.chat_endpoint()?,
+            None,
+            model,
+            parameters,
+        )
+    }
+}
+
+impl fmt::Debug for ConnectionConfig {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ConnectionConfig")
+            .field("endpoint_kind", &self.endpoint_kind)
+            .finish()
+    }
+}
+
+fn split_endpoint(endpoint: &str) -> Option<(&str, &str, &str)> {
+    let (scheme, remainder) = if let Some(remainder) = endpoint.strip_prefix("https://") {
+        ("https", remainder)
+    } else {
+        ("http", endpoint.strip_prefix("http://")?)
+    };
+    let authority_end = remainder.find('/').unwrap_or(remainder.len());
+    Some((
+        scheme,
+        &remainder[..authority_end],
+        &remainder[authority_end..],
+    ))
+}
+
+fn is_complete_chat_path(path: &str) -> bool {
+    path.trim_end_matches('/').ends_with(CHAT_COMPLETIONS_PATH)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,6 +320,7 @@ pub enum PresetPurpose {
     MemoryExtraction,
     Embedding,
     Rerank,
+    VideoGeneration,
 }
 
 impl PresetPurpose {
@@ -160,6 +334,7 @@ impl PresetPurpose {
             Self::MemoryExtraction => 5,
             Self::Embedding => 6,
             Self::Rerank => 7,
+            Self::VideoGeneration => 8,
         }
     }
 }
@@ -175,7 +350,7 @@ pub struct PresetRegistry {
     capacity: usize,
     next_version: PresetVersion,
     presets: BTreeMap<PresetId, Preset>,
-    bindings: [Option<PresetId>; 8],
+    bindings: [Option<PresetId>; 9],
 }
 
 impl PresetRegistry {
@@ -361,7 +536,7 @@ fn validate_extensions(extensions: &BTreeMap<String, ExtensionValue>) -> Result<
 }
 
 fn validate_endpoint(endpoint: &str) -> Result<(), GatewayError> {
-    validation::text(endpoint, 2048)?;
+    validation::text(endpoint, MAX_ENDPOINT_BYTES)?;
     if !endpoint.is_ascii()
         || endpoint.chars().any(char::is_whitespace)
         || endpoint
@@ -371,16 +546,8 @@ fn validate_endpoint(endpoint: &str) -> Result<(), GatewayError> {
         return Err(GatewayError::InvalidInput("invalid endpoint"));
     }
 
-    let (scheme, remainder) = if let Some(remainder) = endpoint.strip_prefix("https://") {
-        ("https", remainder)
-    } else if let Some(remainder) = endpoint.strip_prefix("http://") {
-        ("http", remainder)
-    } else {
-        return Err(GatewayError::InvalidInput("invalid endpoint"));
-    };
-    let authority_end = remainder.find('/').unwrap_or(remainder.len());
-    let authority = &remainder[..authority_end];
-    let path = &remainder[authority_end..];
+    let (scheme, authority, path) =
+        split_endpoint(endpoint).ok_or(GatewayError::InvalidInput("invalid endpoint"))?;
     if authority.is_empty() || authority.contains(['@', '%']) {
         return Err(GatewayError::InvalidInput("invalid endpoint"));
     }
@@ -574,6 +741,7 @@ mod tests {
         }
         assert_eq!(PresetPurpose::Embedding.index(), 6);
         assert_eq!(PresetPurpose::Rerank.index(), 7);
+        assert_eq!(PresetPurpose::VideoGeneration.index(), 8);
     }
 
     #[test]

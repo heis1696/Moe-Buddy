@@ -11,6 +11,12 @@ use std::rc::Rc;
 mod history;
 use history::DiskHistory;
 
+#[path = "connections.rs"]
+mod connections;
+use connections::load_connection_catalog;
+pub use connections::{ChatUsageCommit, ConnectionCommit, UsageBindingFence};
+use moe_chat_app::ConnectionCatalog;
+
 const BUDDY_REGISTRY_FILE: &str = "buddies.v1";
 const BUDDY_REGISTRY_PENDING: &str = "buddies.pending";
 const BUDDY_CREATE_CANDIDATE: &str = "buddies.create-candidate";
@@ -18,6 +24,8 @@ const BUDDY_REGISTRY_LOCK: &str = ".buddies.lock";
 const BUDDY_ONBOARDING_EVIDENCE: &str = "buddies.onboarded";
 const BUDDY_ONBOARDING_EVIDENCE_BYTES: &[u8] = b"moe-buddy-buddies-onboarded-v1\n";
 const MAX_BUDDY_REGISTRY_BYTES: u64 = 262_144;
+/// 伙伴档案载荷的当前版本。v1 只含历史内联端点；v2 起可含连接用途。
+const BUDDY_REGISTRY_VERSION: u64 = 2;
 const BUDDY_HISTORY_LOCK_FILE: &str = ".buddy-history.lock";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +50,11 @@ pub enum BuddyRegistryIoStage {
     SyncCandidateCleanupDirectory,
     Publish,
     SyncDirectory,
+    CreateConnectionsPending,
+    WriteConnectionsPending,
+    SyncConnectionsPending,
+    PublishConnections,
+    SyncConnectionsDirectory,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,6 +123,12 @@ pub enum BuddyStorageError {
     InactiveBuddy,
     Registry(moe_chat_app::BuddyError),
     ModelConfiguration(moe_agent_runtime::GatewayError),
+    /// 连接目录规则拒绝了操作（修订、版本、容量或仍被引用）。
+    Catalog(moe_chat_app::ConnectionError),
+    /// 连接配置未通过运行层校验；保留原始校验错误。
+    ConnectionConfiguration(moe_agent_runtime::GatewayError),
+    /// 伙伴用途无法解析为可发送的聊天配置（连接缺失或协议未适配）。
+    Usage(moe_chat_app::UsageResolveError),
     Application(AppError),
     Preparation(Box<BuddyStorageError>),
     /// A creation stage failed after candidate-marker synchronization completed.
@@ -120,6 +139,14 @@ pub enum BuddyStorageError {
         source: Box<BuddyStorageError>,
     },
     RegistryCommit {
+        disposition: BuddyPublicationState,
+        source: Box<BuddyStorageError>,
+    },
+    PendingConnections,
+    /// 伙伴档案引用了目录中不存在的连接；原文件已保留。
+    ConnectionMissing,
+    /// 连接目录文件的发布结果；与伙伴档案的发布分别出具回执。
+    CatalogCommit {
         disposition: BuddyPublicationState,
         source: Box<BuddyStorageError>,
     },
@@ -165,6 +192,15 @@ impl std::fmt::Display for BuddyStorageError {
                 }
                 BuddyRegistryIoStage::Publish => "伙伴档案未完成发布，现场已保留",
                 BuddyRegistryIoStage::SyncDirectory => "伙伴档案已发布，但目录同步失败",
+                BuddyRegistryIoStage::CreateConnectionsPending => "连接目录待发布文件无法创建",
+                BuddyRegistryIoStage::WriteConnectionsPending => {
+                    "连接目录待发布文件写入失败，现场已保留"
+                }
+                BuddyRegistryIoStage::SyncConnectionsPending => {
+                    "连接目录待发布文件同步失败，现场已保留"
+                }
+                BuddyRegistryIoStage::PublishConnections => "连接目录未完成发布，现场已保留",
+                BuddyRegistryIoStage::SyncConnectionsDirectory => "连接目录已发布，但目录同步失败",
             },
             Self::PendingRegistry => "检测到未完成的伙伴档案发布，已保留现场",
             Self::PendingLegacySettings => "检测到未完成的旧模型设置保存，已保留现场",
@@ -180,6 +216,25 @@ impl std::fmt::Display for BuddyStorageError {
             Self::InactiveBuddy => "伙伴选择已变化，本次操作未执行",
             Self::Registry(error) => return write!(formatter, "伙伴档案操作拒绝：{error}"),
             Self::ModelConfiguration(_) => "模型配置无效，本次档案提交未执行",
+            Self::Catalog(moe_chat_app::ConnectionError::InUse(references)) => {
+                return write!(
+                    formatter,
+                    "连接仍在使用中，请先解除引用：{}",
+                    {
+                        let mut names = String::new();
+                        for reference in references {
+                            if !names.is_empty() {
+                                names.push('、');
+                            }
+                            names.push_str(&reference.owner_label);
+                        }
+                        names
+                    }
+                );
+            }
+            Self::Catalog(error) => return write!(formatter, "连接目录操作拒绝：{error}"),
+            Self::ConnectionConfiguration(_) => "连接配置无效，本次操作未执行",
+            Self::Usage(error) => return write!(formatter, "伙伴聊天用途无法解析：{error}"),
             Self::Application(error) => return formatter.write_str(error.public_message()),
             Self::Preparation(source) => {
                 return write!(formatter, "目标伙伴准备未完成：{source}");
@@ -194,6 +249,12 @@ impl std::fmt::Display for BuddyStorageError {
                 disposition,
                 source,
             } => return write!(formatter, "伙伴档案提交状态 {:?}：{source}", disposition),
+            Self::CatalogCommit {
+                disposition,
+                source,
+            } => return write!(formatter, "连接目录提交状态 {:?}：{source}", disposition),
+            Self::PendingConnections => "检测到未完成的连接目录发布，已保留现场",
+            Self::ConnectionMissing => "伙伴引用的连接预设不存在，原文件已保留",
             Self::ApplicationsFull => "伙伴应用缓存容量已满",
             Self::GenerationExhausted => "伙伴应用代际已耗尽",
         })
@@ -206,10 +267,14 @@ impl std::error::Error for BuddyStorageError {
             Self::Io { source, .. } => Some(source),
             Self::Registry(error) => Some(error),
             Self::ModelConfiguration(error) => Some(error),
+            Self::Catalog(error) => Some(error),
+            Self::ConnectionConfiguration(error) => Some(error),
+            Self::Usage(error) => Some(error),
             Self::Application(error) => Some(error),
             Self::Preparation(source) => Some(source),
             Self::CandidateCommit { source, .. } => Some(source),
             Self::RegistryCommit { source, .. } => Some(source),
+            Self::CatalogCommit { source, .. } => Some(source),
             _ => None,
         }
     }
@@ -219,14 +284,26 @@ impl BuddyStorageError {
     /// Returns the registry publication state, including through a candidate error wrapper.
     pub fn publication_state(&self) -> Option<BuddyPublicationState> {
         match self {
-            Self::RegistryCommit { disposition, .. } => Some(*disposition),
+            Self::RegistryCommit { disposition, .. } | Self::CatalogCommit { disposition, .. } => {
+                Some(*disposition)
+            }
             Self::CandidateCommit { source, .. } => source.publication_state(),
             Self::Io { stage, .. } => match stage {
                 BuddyRegistryIoStage::CreatePending
                 | BuddyRegistryIoStage::WritePending
-                | BuddyRegistryIoStage::SyncPending => Some(BuddyPublicationState::NotPublished),
-                BuddyRegistryIoStage::Publish => Some(BuddyPublicationState::Unknown),
-                BuddyRegistryIoStage::SyncDirectory => Some(BuddyPublicationState::Published),
+                | BuddyRegistryIoStage::SyncPending
+                | BuddyRegistryIoStage::CreateConnectionsPending
+                | BuddyRegistryIoStage::WriteConnectionsPending
+                | BuddyRegistryIoStage::SyncConnectionsPending => {
+                    Some(BuddyPublicationState::NotPublished)
+                }
+                BuddyRegistryIoStage::Publish | BuddyRegistryIoStage::PublishConnections => {
+                    Some(BuddyPublicationState::Unknown)
+                }
+                BuddyRegistryIoStage::SyncDirectory
+                | BuddyRegistryIoStage::SyncConnectionsDirectory => {
+                    Some(BuddyPublicationState::Published)
+                }
                 _ => None,
             },
             _ => None,
@@ -356,7 +433,14 @@ pub fn commit_buddy_configuration_at(
                 moe_chat_app::BuddyError::StaleProfile,
             ));
         }
-        validate_model_configuration(&model)?;
+        // 历史内联端点在此复验；连接用途按同一存档根的连接目录解析。
+        if model.endpoint().is_some() {
+            validate_model_configuration(&model)?;
+        }
+        let catalog = load_connection_catalog(root, registry)?;
+        model
+            .resolve(&catalog, profile.persona(), false)
+            .map_err(BuddyStorageError::Usage)?;
         registry
             .commit_configuration(
                 expected_buddies_revision,
@@ -391,7 +475,7 @@ pub fn open_application_for_buddy_at(
             .profile(&id)
             .cloned()
             .ok_or(BuddyStorageError::BuddyNotFound)?;
-        open_profile_at(root, generation, now, &profile)
+        open_profile_at(root, generation, now, &profile, registry)
     })
 }
 
@@ -401,6 +485,8 @@ pub fn open_application_for_buddy_at(
 pub struct BuddyStorage {
     root: PathBuf,
     registry: moe_chat_app::BuddyRegistry,
+    /// 应用级连接目录；与伙伴档案同根同锁，先于档案发布。
+    catalog: ConnectionCatalog,
     active_buddy_id: String,
     apps: BTreeMap<String, moe_chat_app::ChatApplication>,
     memory: Rc<RefCell<DiskMemory>>,
@@ -411,6 +497,8 @@ pub struct BuddyStorage {
     registry_unknown: bool,
     #[cfg(test)]
     registry_fault: Option<BuddyRegistryIoStage>,
+    #[cfg(test)]
+    catalog_fault: Option<BuddyRegistryIoStage>,
     #[cfg(test)]
     candidate_fault: Option<BuddyRegistryIoStage>,
     #[cfg(test)]
@@ -426,7 +514,7 @@ impl BuddyStorage {
         std::fs::create_dir_all(root)
             .map_err(|error| BuddyStorageError::io(BuddyRegistryIoStage::CreateRoot, error))?;
         let registry_lock = acquire_buddy_registry_lock(root)?;
-        let registry = load_or_initialize_registry_locked(root)?;
+        let (registry, catalog) = load_archive_locked(root)?;
         let chat_root = root.join("chat");
         std::fs::create_dir_all(&chat_root)
             .map_err(|error| BuddyStorageError::io(BuddyRegistryIoStage::CreateRoot, error))?;
@@ -452,6 +540,7 @@ impl BuddyStorage {
         let mut storage = Self {
             root: root.to_path_buf(),
             registry,
+            catalog,
             active_buddy_id: active_buddy_id.clone(),
             apps: BTreeMap::new(),
             memory: Rc::new(RefCell::new(DiskMemory(local_memory))),
@@ -463,6 +552,8 @@ impl BuddyStorage {
             #[cfg(test)]
             registry_fault: None,
             #[cfg(test)]
+            catalog_fault: None,
+            #[cfg(test)]
             candidate_fault: None,
             #[cfg(test)]
             candidate_cleanup_fault: None,
@@ -472,6 +563,7 @@ impl BuddyStorage {
             process_generation,
             now,
             &profile,
+            &storage.catalog,
             storage.memory.clone(),
         )?;
         storage.apps.insert(active_buddy_id, app);
@@ -711,9 +803,15 @@ impl BuddyStorage {
             .cloned()
             .ok_or(BuddyStorageError::BuddyNotFound)?;
         let generation = self.allocate_generation()?;
-        let mut app =
-            open_shared_profile_at(&self.root, generation, now, &profile, self.memory.clone())
-                .map_err(|error| BuddyStorageError::Preparation(Box::new(error)))?;
+        let mut app = open_shared_profile_at(
+            &self.root,
+            generation,
+            now,
+            &profile,
+            &self.catalog,
+            self.memory.clone(),
+        )
+        .map_err(|error| BuddyStorageError::Preparation(Box::new(error)))?;
         app.dispatch(
             moe_chat_app::Action::Open(moe_chat_app::PanelKind::Chat),
             now,
@@ -764,14 +862,20 @@ impl BuddyStorage {
         let generation = self
             .allocate_generation()
             .map_err(|error| candidate_commit(candidate_durability, error))?;
-        let mut app =
-            open_shared_profile_at(&self.root, generation, now, &profile, self.memory.clone())
-                .map_err(|error| {
-                    candidate_commit(
-                        candidate_durability,
-                        BuddyStorageError::Preparation(Box::new(error)),
-                    )
-                })?;
+        let mut app = open_shared_profile_at(
+            &self.root,
+            generation,
+            now,
+            &profile,
+            &self.catalog,
+            self.memory.clone(),
+        )
+        .map_err(|error| {
+            candidate_commit(
+                candidate_durability,
+                BuddyStorageError::Preparation(Box::new(error)),
+            )
+        })?;
         app.dispatch(
             moe_chat_app::Action::Open(moe_chat_app::PanelKind::Chat),
             now,
@@ -858,7 +962,17 @@ impl BuddyStorage {
         model: moe_chat_app::BuddyModelConfiguration,
         now: u64,
     ) -> Result<BuddyCommitReceipt, BuddyStorageError> {
-        let settings = model.to_model_settings(persona);
+        let settings = moe_chat_app::ModelSettings {
+            endpoint: model
+                .endpoint()
+                .ok_or(BuddyStorageError::Registry(
+                    moe_chat_app::BuddyError::InvalidConfiguration,
+                ))?
+                .to_owned(),
+            model: model.model().to_owned(),
+            persona: persona.to_owned(),
+            allow_transmission: false,
+        };
         self.commit_configuration_with_runtime(
             buddy_id,
             expected_buddies_revision,
@@ -884,8 +998,13 @@ impl BuddyStorage {
         if self.active_buddy_id != buddy_id {
             return Err(not_published(BuddyStorageError::InactiveBuddy));
         }
-        if runtime_settings.endpoint != model.endpoint() || runtime_settings.model != model.model()
-        {
+        // 本入口只接受历史内联端点；连接用途经 `bind_chat_usage` 提交。
+        let Some(endpoint) = model.endpoint() else {
+            return Err(not_published(BuddyStorageError::Registry(
+                moe_chat_app::BuddyError::InvalidConfiguration,
+            )));
+        };
+        if runtime_settings.endpoint != endpoint || runtime_settings.model != model.model() {
             return Err(not_published(BuddyStorageError::Registry(
                 moe_chat_app::BuddyError::InvalidConfiguration,
             )));
@@ -902,56 +1021,14 @@ impl BuddyStorage {
             )
             .map_err(|error| not_published(BuddyStorageError::Registry(error)))?;
         validate_model_configuration(&model).map_err(not_published)?;
-        self.prepare_buddy(buddy_id, expected_buddies_revision, now)
-            .map_err(not_published)?;
-        let profile = candidate.profile(&id).unwrap();
-        self.apps
-            .get(buddy_id)
-            .ok_or(BuddyStorageError::BuddyNotFound)?
-            .preflight_model_binding(
-                &runtime_settings,
-                profile.model_revision(),
-                profile.persona_revision(),
-                model.preset_id(),
-            )
-            .map_err(|error| not_published(BuddyStorageError::Application(error)))?;
-        let publication = match self.publish_candidate(candidate) {
-            Ok(publication) => publication,
-            Err(error) if error.publication_state() == Some(BuddyPublicationState::Published) => {
-                self.apps
-                    .get_mut(buddy_id)
-                    .expect("prepared application remains cached")
-                    .mark_buddy_configuration_unknown();
-                return Err(error);
-            }
-            Err(error) => return Err(error),
-        };
-        let profile = self.registry.profile(&id).unwrap();
-        let result = self
-            .apps
-            .get_mut(buddy_id)
-            .expect("prepared application remains cached")
-            .configure_model_binding(
-                &runtime_settings,
-                profile.model_revision(),
-                profile.persona_revision(),
-                model.preset_id(),
-            );
-        if let Err(error) = result {
-            self.apps
-                .get_mut(buddy_id)
-                .expect("prepared application remains cached")
-                .mark_buddy_configuration_unknown();
-            return Err(BuddyStorageError::RegistryCommit {
-                disposition: BuddyPublicationState::Published,
-                source: Box::new(BuddyStorageError::Application(error)),
-            });
-        }
-        Ok(BuddyCommitReceipt {
-            registry: self.registry.snapshot(),
-            publication,
-            candidate: None,
-        })
+        let (receipt, _) = self.commit_usage(
+            buddy_id,
+            expected_buddies_revision,
+            candidate,
+            runtime_settings.allow_transmission,
+            now,
+        )?;
+        Ok(receipt)
     }
 
     fn finish_prepared_commit(
@@ -1212,20 +1289,25 @@ fn ensure_active(
     }
 }
 
+/// 历史内联端点的运行层校验：地址、模型与预设 ID 必须能合成合法预设。
 fn validate_model_configuration(
     model: &moe_chat_app::BuddyModelConfiguration,
 ) -> Result<(), BuddyStorageError> {
+    let (Some(endpoint), Some(preset_id)) = (model.endpoint(), model.preset_id()) else {
+        return Err(BuddyStorageError::Registry(
+            moe_chat_app::BuddyError::InvalidConfiguration,
+        ));
+    };
     moe_agent_runtime::PresetConfig::new(
         "伙伴模型",
         "openai-compatible",
-        model.endpoint(),
+        endpoint,
         None,
         model.model(),
-        std::collections::BTreeMap::new(),
+        BTreeMap::new(),
     )
     .map_err(BuddyStorageError::ModelConfiguration)?;
-    moe_agent_runtime::PresetId::new(model.preset_id())
-        .map_err(BuddyStorageError::ModelConfiguration)?;
+    moe_agent_runtime::PresetId::new(preset_id).map_err(BuddyStorageError::ModelConfiguration)?;
     Ok(())
 }
 
@@ -1259,6 +1341,16 @@ fn acquire_buddy_registry_lock(root: &Path) -> Result<std::fs::File, BuddyStorag
     Ok(lock)
 }
 
+/// 伙伴档案与连接目录作为一份存档一起读取：档案引用的连接必须存在，
+/// 未完成的目录发布同样阻止打开。
+fn load_archive_locked(
+    root: &Path,
+) -> Result<(moe_chat_app::BuddyRegistry, ConnectionCatalog), BuddyStorageError> {
+    let registry = load_or_initialize_registry_locked(root)?;
+    let catalog = load_connection_catalog(root, &registry)?;
+    Ok((registry, catalog))
+}
+
 fn load_or_initialize_registry_locked(
     root: &Path,
 ) -> Result<moe_chat_app::BuddyRegistry, BuddyStorageError> {
@@ -1276,6 +1368,13 @@ fn load_or_initialize_registry_locked(
         .map_err(|error| BuddyStorageError::io(BuddyRegistryIoStage::Read, error))?
     {
         return Err(BuddyStorageError::PendingRegistry);
+    }
+    if root
+        .join(connections::CONNECTIONS_PENDING)
+        .try_exists()
+        .map_err(|error| BuddyStorageError::io(BuddyRegistryIoStage::Read, error))?
+    {
+        return Err(BuddyStorageError::PendingConnections);
     }
     if path
         .try_exists()
@@ -1356,7 +1455,7 @@ fn with_buddy_profile<T>(
     action: impl FnOnce(&mut moe_chat_app::BuddyRegistry) -> Result<T, BuddyStorageError>,
 ) -> Result<T, BuddyStorageError> {
     let _lock = acquire_buddy_registry_lock(root)?;
-    let mut registry = load_or_initialize_registry_locked(root)?;
+    let (mut registry, _) = load_archive_locked(root)?;
     action(&mut registry)
 }
 
@@ -1556,6 +1655,89 @@ fn sync_registry_directory(path: &Path) -> std::io::Result<bool> {
     }
 }
 
+/// 历史内联端点原样保存；连接用途保存引用、模型与参数。两者都不含凭据或发送许可。
+fn encode_model_configuration(model: &moe_chat_app::BuddyModelConfiguration) -> serde_json::Value {
+    use moe_agent_runtime::ExtensionValue;
+    match model.connection() {
+        moe_chat_app::UsageConnection::Inline {
+            endpoint,
+            preset_id,
+        } => serde_json::json!({
+            "endpoint": endpoint,
+            "model": model.model(),
+            "presetId": preset_id,
+        }),
+        moe_chat_app::UsageConnection::Connection(id) => {
+            let mut parameters = serde_json::Map::new();
+            for (name, value) in model.parameters() {
+                let (kind, value) = match value {
+                    ExtensionValue::Number(number) => ("number", serde_json::json!(number)),
+                    ExtensionValue::Integer(integer) => ("integer", serde_json::json!(integer)),
+                    ExtensionValue::Boolean(boolean) => ("boolean", serde_json::json!(boolean)),
+                    ExtensionValue::Text(text) => ("text", serde_json::json!(text)),
+                };
+                parameters.insert(
+                    name.clone(),
+                    serde_json::json!({ "kind": kind, "value": value }),
+                );
+            }
+            serde_json::json!({
+                "connectionId": id.as_str(),
+                "model": model.model(),
+                "parameters": parameters,
+            })
+        }
+    }
+}
+
+fn decode_connection_usage(
+    value: &serde_json::Value,
+) -> Result<moe_chat_app::BuddyModelConfiguration, BuddyStorageError> {
+    use moe_agent_runtime::ExtensionValue;
+    if !exact_keys(value, &["connectionId", "model", "parameters"]) {
+        return Err(BuddyStorageError::InvalidArchive);
+    }
+    let string = |key: &str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .ok_or(BuddyStorageError::InvalidArchive)
+    };
+    let mut parameters = BTreeMap::new();
+    for (name, entry) in json_field(value, "parameters")?
+        .as_object()
+        .ok_or(BuddyStorageError::InvalidArchive)?
+    {
+        if !exact_keys(entry, &["kind", "value"]) {
+            return Err(BuddyStorageError::InvalidArchive);
+        }
+        let kind = entry
+            .get("kind")
+            .and_then(serde_json::Value::as_str)
+            .ok_or(BuddyStorageError::InvalidArchive)?;
+        let decoded = match (kind, json_field(entry, "value")?) {
+            ("number", serde_json::Value::Number(number)) => number
+                .as_f64()
+                .filter(|number| number.is_finite())
+                .map(ExtensionValue::Number),
+            ("integer", serde_json::Value::Number(number)) => {
+                number.as_i64().map(ExtensionValue::Integer)
+            }
+            ("boolean", serde_json::Value::Bool(boolean)) => {
+                Some(ExtensionValue::Boolean(*boolean))
+            }
+            ("text", serde_json::Value::String(text)) => Some(ExtensionValue::Text(text.clone())),
+            _ => None,
+        }
+        .ok_or(BuddyStorageError::InvalidArchive)?;
+        parameters.insert(name.clone(), decoded);
+    }
+    let id = moe_chat_app::ConnectionId::new(string("connectionId")?)
+        .map_err(BuddyStorageError::Catalog)?;
+    moe_chat_app::BuddyModelConfiguration::for_connection(id, string("model")?, parameters)
+        .map_err(BuddyStorageError::Registry)
+}
+
 fn encode_buddy_registry(
     registry: &moe_chat_app::BuddyRegistry,
 ) -> Result<Vec<u8>, BuddyStorageError> {
@@ -1563,13 +1745,7 @@ fn encode_buddy_registry(
         .buddies()
         .iter()
         .map(|profile| {
-            let model = profile.model().map(|model| {
-                serde_json::json!({
-                    "endpoint": model.endpoint(),
-                    "model": model.model(),
-                    "presetId": model.preset_id(),
-                })
-            });
+            let model = profile.model().map(encode_model_configuration);
             serde_json::json!({
                 "id": profile.id().as_str(),
                 "label": profile.label(),
@@ -1582,7 +1758,7 @@ fn encode_buddy_registry(
         })
         .collect::<Vec<_>>();
     let bytes = serde_json::to_vec(&serde_json::json!({
-        "version": 1,
+        "version": BUDDY_REGISTRY_VERSION,
         "revision": registry.revision(),
         "activeBuddyId": registry.active_buddy_id().as_str(),
         "buddies": buddies,
@@ -1602,8 +1778,10 @@ fn read_buddy_registry(
     let bytes = read_bounded_frame(path, MAX_BUDDY_REGISTRY_BYTES)?;
     let value: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|_| BuddyStorageError::InvalidArchive)?;
+    // v1 只接受历史内联端点；连接用途只出现在 v2 及之后的载荷里。
+    let version = value.get("version").and_then(serde_json::Value::as_u64);
     if !exact_keys(&value, &["version", "revision", "activeBuddyId", "buddies"])
-        || value.get("version").and_then(serde_json::Value::as_u64) != Some(1)
+        || !matches!(version, Some(1 | 2))
     {
         return Err(BuddyStorageError::InvalidArchive);
     }
@@ -1651,6 +1829,12 @@ fn read_buddy_registry(
             .map_err(BuddyStorageError::Registry)?;
         let model = match json_field(entry, "model")? {
             serde_json::Value::Null => None,
+            value if value.get("connectionId").is_some() => {
+                if version != Some(2) {
+                    return Err(BuddyStorageError::InvalidArchive);
+                }
+                Some(decode_connection_usage(value)?)
+            }
             value => {
                 if !exact_keys(value, &["endpoint", "model", "presetId"]) {
                     return Err(BuddyStorageError::InvalidArchive);
@@ -1814,9 +1998,19 @@ pub fn load_settings_at(
         let profile = registry
             .profile(registry.active_buddy_id())
             .ok_or_else(|| "当前伙伴档案不存在".to_owned())?;
-        return Ok(profile
+        let catalog =
+            load_connection_catalog(root, &registry).map_err(|error| error.to_string())?;
+        let usage = profile
             .model()
-            .map(|model| model.to_model_settings(profile.persona())));
+            .map(|model| model.resolve(&catalog, profile.persona(), false))
+            .transpose()
+            .map_err(|error| error.to_string())?;
+        return Ok(usage.map(|usage| moe_chat_app::ModelSettings {
+            endpoint: usage.endpoint,
+            model: usage.model,
+            persona: usage.persona,
+            allow_transmission: false,
+        }));
     }
     read_legacy_settings(root).map_err(|error| error.to_string())
 }
@@ -2005,7 +2199,9 @@ fn open_profile_at(
     generation: u64,
     now: u64,
     profile: &moe_chat_app::BuddyProfile,
+    registry: &moe_chat_app::BuddyRegistry,
 ) -> Result<moe_chat_app::ChatApplication, BuddyStorageError> {
+    let catalog = load_connection_catalog(root, registry)?;
     std::fs::create_dir_all(root)
         .map_err(|error| BuddyStorageError::io(BuddyRegistryIoStage::CreateRoot, error))?;
     let path = root.join("memory.v1");
@@ -2024,6 +2220,7 @@ fn open_profile_at(
         generation,
         now,
         profile,
+        &catalog,
         Box::new(DiskMemory(memory)),
         Box::new(DiskHistory::new_scoped(history_root, chat_root)),
     )
@@ -2034,6 +2231,7 @@ fn open_shared_profile_at(
     generation: u64,
     now: u64,
     profile: &moe_chat_app::BuddyProfile,
+    catalog: &ConnectionCatalog,
     memory: Rc<RefCell<DiskMemory>>,
 ) -> Result<moe_chat_app::ChatApplication, BuddyStorageError> {
     let chat_root = root.join("chat");
@@ -2042,6 +2240,7 @@ fn open_shared_profile_at(
         generation,
         now,
         profile,
+        catalog,
         Box::new(SharedDiskMemory(memory)),
         Box::new(DiskHistory::new_scoped_with_shared_root_lock(
             history_root,
@@ -2062,6 +2261,7 @@ fn open_profile_with_adapters(
     generation: u64,
     now: u64,
     profile: &moe_chat_app::BuddyProfile,
+    catalog: &ConnectionCatalog,
     memory: Box<dyn ChatMemory>,
     history: Box<dyn moe_chat_app::ChatHistory>,
 ) -> Result<moe_chat_app::ChatApplication, BuddyStorageError> {
@@ -2078,15 +2278,13 @@ fn open_profile_with_adapters(
         profile.persona(),
     )
     .map_err(BuddyStorageError::Application)?;
+    // 恢复的非秘密用途按当前目录解析；许可固定为未授予，凭据不来自存档。
     if let Some(model) = profile.model() {
-        let settings = model.to_model_settings(profile.persona());
-        app.configure_model_binding(
-            &settings,
-            profile.model_revision(),
-            profile.persona_revision(),
-            model.preset_id(),
-        )
-        .map_err(BuddyStorageError::Application)?;
+        let usage = model
+            .resolve(catalog, profile.persona(), false)
+            .map_err(BuddyStorageError::Usage)?;
+        app.configure_usage_binding(&usage, profile.model_revision(), profile.persona_revision())
+            .map_err(BuddyStorageError::Application)?;
     }
     let retention =
         moe_agent_runtime::RawRetention::new(30 * 86_400_000, 7 * 86_400_000, 8, 256, 65_536)
@@ -2528,7 +2726,7 @@ mod tests {
         assert_eq!(profile.persona(), "committed persona");
         assert_eq!(
             profile.model().unwrap().preset_id(),
-            "synthetic-profile-preset"
+            Some("synthetic-profile-preset")
         );
         let persisted = std::fs::read_to_string(root.join(BUDDY_REGISTRY_FILE)).unwrap();
         assert!(!persisted.contains("apiKey"));
@@ -2578,7 +2776,12 @@ mod tests {
             "synthetic-selected-preset",
         )
         .unwrap();
-        let mut runtime = model.to_model_settings("committed persona");
+        let mut runtime = moe_chat_app::ModelSettings {
+            endpoint: "http://127.0.0.1:9/v1/chat/completions".into(),
+            model: "synthetic-model".into(),
+            persona: "committed persona".into(),
+            allow_transmission: false,
+        };
         runtime.allow_transmission = true;
         let receipt = storage
             .commit_configuration_with_runtime(
@@ -3015,6 +3218,162 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    fn catalog_connection(name: &str, endpoint: &str) -> moe_agent_runtime::ConnectionConfig {
+        moe_agent_runtime::ConnectionConfig::new(
+            name,
+            "openai-compatible",
+            endpoint,
+            moe_agent_runtime::EndpointKind::ServiceRoot,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn connection_catalog_publish_faults_report_accurate_states_and_keep_the_scene() {
+        let not_published = directory();
+        let mut storage = BuddyStorage::open(&not_published, 760, 30_000).unwrap();
+        storage.catalog_fault = Some(BuddyRegistryIoStage::WriteConnectionsPending);
+        let error = storage
+            .create_connection(
+                1,
+                catalog_connection("Interrupted", "https://a.example.com"),
+            )
+            .unwrap_err();
+        assert_eq!(
+            error.publication_state(),
+            Some(BuddyPublicationState::NotPublished)
+        );
+        assert!(storage.connection_catalog().unwrap().connections.is_empty());
+        assert!(!not_published.join("connections.v1").exists());
+        assert!(not_published.join("connections.pending").exists());
+        // 待发布文件保留现场：目录操作与重开都拒绝，不覆盖为空目录。
+        let blocked = storage
+            .create_connection(1, catalog_connection("Retry", "https://a.example.com"))
+            .unwrap_err();
+        assert!(matches!(
+            blocked.publication_state(),
+            Some(BuddyPublicationState::NotPublished)
+        ));
+        drop(storage);
+        assert!(matches!(
+            BuddyStorage::open(&not_published, 761, 40_000),
+            Err(BuddyStorageError::PendingConnections)
+        ));
+        assert!(not_published.join("connections.pending").exists());
+        std::fs::remove_dir_all(not_published).unwrap();
+
+        let unknown = directory();
+        let mut storage = BuddyStorage::open(&unknown, 770, 30_000).unwrap();
+        storage.catalog_fault = Some(BuddyRegistryIoStage::PublishConnections);
+        let error = storage
+            .create_connection(1, catalog_connection("Unknown", "https://a.example.com"))
+            .unwrap_err();
+        assert_eq!(
+            error.publication_state(),
+            Some(BuddyPublicationState::Unknown)
+        );
+        assert!(matches!(
+            storage.connection_catalog(),
+            Err(BuddyStorageError::RegistryCommit {
+                disposition: BuddyPublicationState::Unknown,
+                ..
+            })
+        ));
+        assert!(storage.registry_is_unknown());
+        drop(storage);
+        assert!(matches!(
+            BuddyStorage::open(&unknown, 771, 40_000),
+            Err(BuddyStorageError::PendingConnections)
+        ));
+        assert!(!unknown.join("connections.v1").exists());
+        std::fs::remove_dir_all(unknown).unwrap();
+    }
+
+    #[test]
+    fn connection_edit_whose_registry_publish_fails_reports_published_and_quarantines() {
+        let root = directory();
+        let mut storage = BuddyStorage::open(&root, 810, 30_000).unwrap();
+        let registry = storage.registry_snapshot().unwrap();
+        let id = registry.active_buddy_id.unwrap();
+        let persona = storage.buddy_profile(&id).unwrap().persona().to_owned();
+        let connection = storage
+            .create_connection(1, catalog_connection("Shared", "https://a.example.com"))
+            .unwrap()
+            .connection;
+        let model = moe_chat_app::BuddyModelConfiguration::for_connection(
+            moe_chat_app::ConnectionId::new(connection.id.clone()).unwrap(),
+            "synthetic-model",
+            BTreeMap::new(),
+        )
+        .unwrap();
+        storage
+            .bind_chat_usage(
+                &id,
+                UsageBindingFence {
+                    expected_buddies_revision: storage.registry_snapshot().unwrap().revision,
+                    expected_connection_version: connection.version,
+                },
+                model,
+                &persona,
+                true,
+                30_001,
+            )
+            .unwrap();
+        let bound = storage.buddy_profile(&id).unwrap();
+        let registry_bytes = std::fs::read(root.join(BUDDY_REGISTRY_FILE)).unwrap();
+
+        // 连接目录可以发布，伙伴档案发布在创建待发布文件时失败。
+        storage.registry_fault = Some(BuddyRegistryIoStage::CreatePending);
+        let error = storage
+            .update_connection(
+                2,
+                storage.registry_snapshot().unwrap().revision,
+                &connection.id,
+                connection.version,
+                catalog_connection("Renamed", "https://b.example.com"),
+                false,
+            )
+            .unwrap_err();
+        assert_eq!(
+            error.publication_state(),
+            Some(BuddyPublicationState::Published)
+        );
+        assert!(std::error::Error::source(&error).is_some());
+        // 目录已在内存与磁盘上更新；档案保持原样，引用伙伴的实例被封闭而不是沿用旧地址。
+        let catalog = storage.connection_catalog().unwrap();
+        assert_eq!(catalog.connections[0].name, "Renamed");
+        assert_eq!(catalog.connections[0].endpoint, "https://b.example.com");
+        assert!(
+            std::fs::read_to_string(root.join("connections.v1"))
+                .unwrap()
+                .contains("https://b.example.com")
+        );
+        assert_eq!(storage.buddy_profile(&id).unwrap(), bound);
+        assert_eq!(
+            std::fs::read(root.join(BUDDY_REGISTRY_FILE)).unwrap(),
+            registry_bytes
+        );
+        let rejected = storage
+            .application_mut(&id)
+            .unwrap()
+            .dispatch(moe_chat_app::Action::RefreshMemories, 30_002)
+            .unwrap_err();
+        assert_eq!(rejected.public_code(), "storage_failed");
+        assert_eq!(
+            rejected.execution_disposition(),
+            moe_chat_app::ExecutionDisposition::NotExecuted
+        );
+        assert!(!root.join(BUDDY_REGISTRY_PENDING).exists());
+        // 磁盘状态自洽：目录已更新、档案未变且不悬空，重开后伙伴按新地址解析。
+        drop(storage);
+        let storage = BuddyStorage::open(&root, 811, 40_000).unwrap();
+        assert_eq!(
+            storage.chat_usage_settings(&id).unwrap().unwrap().endpoint,
+            "https://b.example.com/chat/completions"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn buddy_storage_prepares_targets_and_reports_configuration_publication_state() {
         let root = directory();
@@ -3415,9 +3774,15 @@ mod tests {
             let profile = candidate_registry.profile(&candidate_id).unwrap().clone();
             let generation = storage.allocate_generation().unwrap();
             persist_create_candidate(&root, candidate_id.as_str()).unwrap();
-            let mut app =
-                open_shared_profile_at(&root, generation, 21, &profile, storage.memory.clone())
-                    .unwrap();
+            let mut app = open_shared_profile_at(
+                &root,
+                generation,
+                21,
+                &profile,
+                &storage.catalog,
+                storage.memory.clone(),
+            )
+            .unwrap();
             app.dispatch(
                 moe_chat_app::Action::Open(moe_chat_app::PanelKind::Chat),
                 21,

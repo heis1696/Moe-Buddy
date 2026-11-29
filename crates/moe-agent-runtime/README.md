@@ -4,6 +4,8 @@
 
 `AgentRuntime::prepare_external` 仅供已确认当前预设、人设、授权私密记忆和当前会话发送范围的受信宿主调用；记忆端还必须显式批准 `ReadPurpose::ModelTransmission`。`dispatch_external` 复验预设配置、会话修订和记忆上下文后一次性交出 `ExternalInput`，固定端点／模型与正文，无密钥或工具执行权；宿主必须立即发送，不重定向或自动重试。它不是 `OfflineModel`，离线任务不能走此入口。
 
+`ExternalInput::endpoint()` 恒为完整聊天请求路径，`parameters()` 携带使用处选定的受支持参数；连接预设与伙伴用途的跨端契约见 [C1 契约](../../docs/GATEWAY.md#c1-应用级连接预设与用途配置契约2026-11-28)。
+
 `complete_external` 接收一次宿主结果，再经原 `finish` 发布实际会话回执；两步都复验上下文。失败、未知、取消与完成区分，迟到／重复结果不能绕过私有任务阶段；返回文本仍非记忆提交。核心与运行层不新增网络、文件或时钟 I/O。已发出的明文不能被召回，撤权只阻止后续提交／新请求。
 
 API 预设、可信桌宠入口、有界会话暂存、统一离线 Agent 及原文生命周期回收区的 Rust 运行层。G0/G1/G2/G3 实现与验证见 [网关施工计划](../../docs/GATEWAY.md#预设与统一离线入口)。
@@ -12,7 +14,7 @@ API 预设、可信桌宠入口、有界会话暂存、统一离线 Agent 及原
 
 ## 动画编排 A1
 
-`animation` 是独立于 `WorkflowRuntime` 的纯 Rust 单主体通道内核，不使用业务流程的 DAG 规则，不负责素材导入、解码、像素绘制、GUI 或模型调用。完整冻结契约与阶段门见 [现行计划](../../docs/AGENT-MEMORY-PLAN.md#首版冻结契约a02026-10-13)，无头证据见 [审核记录](../../docs/REVIEW.md#动画编排-a1独立审核2026-10-13)。合成播放器仅在测试目录中存在，不作为产品后端导出。
+`animation` 是独立于 `WorkflowRuntime` 的纯 Rust 单主体通道内核，不使用业务流程的 DAG 规则，不负责素材导入、解码、像素绘制、GUI 或模型调用。完整冻结契约与 A2/A3 边界见 [现行计划](../../docs/AGENT-MEMORY-PLAN.md#动画编排a1-已交付a2-由产品-c-交付a3-已交付)，集成与验证记录见 [审核记录](../../docs/REVIEW.md#ui-u1五系统修复与-a1-集成2026-10-14)。合成播放器仅在测试目录中存在，不作为产品后端导出。
 
 - `AnimationClip::new` 登记非空 ASCII ID、非零资产版本和正整数毫秒时长；不接收文件路径、格式或字节，不证明资产已加载。`AnimationSpec` 是可编辑的执行草稿；`validate_animation` 与 `AnimationDefinition::new` 共用静态校验，后者捕获不可变 `Arc` 快照，只有只读访问器，不支持在途热改。
 - 动作入口、可选收尾、片段节点、`Once/Loop`、`Finish` 和四种边条件构成动作图。边及状态绑定按优先级降序、同优先级声明顺序裁决；参数/触发即时环包括不可达环均拒绝，正时长播放边界环合法。收尾子图只允许单次及至多一个完成后继，必须终结。上限为 128 Clip/动作/总节点/绑定、512 边、64 布尔参数/触发；ID 为 1–128 字节的 ASCII 字母数字或 `_`/`-`。
@@ -77,11 +79,65 @@ fn rewrite(definition: &mut AnimationDefinition) {
 
 - `PresetConfig::new` 校验显示名、协议标识、端点、凭据引用、模型及扩展参数；只描述配置，不表示有协议适配器或供应商可用性证明。
 - `PresetRegistry::new` 的容量为 1–256；`create/update/delete` 返回或检查单调版本。失败不发布状态，删除再建不复用旧版本；版本仅在当前注册表实例内有意义。
-- `bind/unbind/resolve` 对八种 `PresetPurpose` 独立配置：保留原有 Chat、ImageGeneration、PersonaInterview、Vision、Voice、MemoryExtraction 映射，并新增 Embedding、Rerank；返回实际预设 ID、版本和只读配置。缺失为 `MissingBinding`，悬空为 `PresetNotFound`，没有隐式跨供应商回退。
+- `bind/unbind/resolve` 对九种 `PresetPurpose` 独立配置：保留原有用途槽位并新增 Embedding、Rerank、VideoGeneration；图片和视频生成使用不同绑定，返回实际预设 ID、版本和只读配置。缺失为 `MissingBinding`，悬空为 `PresetNotFound`，没有隐式跨供应商回退。
 - Embedding/Rerank 必须各自显式绑定；Chat 绑定或其凭据引用不会自动绑定、授权这两种用途。用途选择和 API 凭据都不构成模型外传许可，传输仍须由宿主按用途、端点、数据范围与来源另行授权。
 - 端点允许 HTTPS 或字面回环 HTTP，拒绝认证信息、查询、fragment、含混 authority 和非法端口；不解析 DNS、不探测服务，也不保证未来目标可达或允许传输。
-- 扩展字段仅接受已校验的 `temperature`、`top_p`、`frequency_penalty`、`presence_penalty`、`max_tokens`、`seed` 和 `reasoning_effort`；不接受任意嵌套对象或宿主字段。此集合是离线配置范围，不宣称每个供应商支持每个字段；真正 payload 构造前仍需按协议/模型校验。
+- 扩展字段仅接受已校验的 `temperature`、`top_p`、`frequency_penalty`、`presence_penalty`、`max_tokens`、`seed` 和 `reasoning_effort`；不接受任意嵌套对象或宿主字段。此集合是离线配置范围，不宣称每个供应商或模型支持每个字段：首个聊天传输按 `openai-compatible` 原样转发已校验的参数，不逐模型判断支持情况；模型不接受的参数由服务以请求被拒回报，不会被静默丢弃。
 - `CredentialRef` 仅为受信宿主的 opaque 引用，没有供应商密钥保存、解析或导出；配置、扩展值及引用默认 Debug 脱敏，显式只读访问器供受信宿主使用。
+- `ConnectionConfig::new` 描述应用级连接的非秘密配置：名称、协议、服务地址与 `EndpointKind`，在构造时校验；不含模型、参数或凭据，`Debug` 只暴露地址种类。`chat_endpoint` 把 `service_root` 按 `openai-compatible` 解析为唯一的完整聊天请求路径（追加 `/chat/completions`；解析结果超过 2048 字节的根地址在构造时即拒绝），`complete` 原样返回；其余协议返回 `UnsupportedCapability`。`resolve_chat` 与使用处的模型、受支持参数合成既有 `PresetConfig`。
+- `PresetConfig::validate_parameters` 单独校验用途参数，允许集合与范围同扩展字段；`dispatch_external` 把同一份预设里的扩展参数经 `ExternalInput::parameters()` 交给传输。
+
+连接预设与用途参数的纯校验与解析示例（合成配置，不发起请求）：
+
+```rust
+use std::collections::BTreeMap;
+use moe_agent_runtime::{
+    ConnectionConfig, EndpointKind, ExtensionValue, GatewayError, PresetConfig,
+};
+
+// 服务根地址由运行层解析出唯一的完整聊天请求路径。
+let root = ConnectionConfig::new(
+    "Synthetic",
+    "openai-compatible",
+    "https://api.example.com/v1/",
+    EndpointKind::ServiceRoot,
+)?;
+assert_eq!(
+    root.chat_endpoint()?,
+    "https://api.example.com/v1/chat/completions"
+);
+// 历史完整端点原样返回，永不追加路径。
+let legacy = ConnectionConfig::new(
+    "Legacy",
+    "openai-compatible",
+    "http://127.0.0.1:9/v1/chat/completions",
+    EndpointKind::Complete,
+)?;
+assert_eq!(
+    legacy.chat_endpoint()?,
+    "http://127.0.0.1:9/v1/chat/completions"
+);
+// 服务根地址不能已是完整请求路径，追加聊天路径后也不能超过地址上限，避免重复追加或写出无法绑定的连接。
+assert!(
+    ConnectionConfig::new(
+        "Double append",
+        "openai-compatible",
+        "https://api.example.com/chat/completions",
+        EndpointKind::ServiceRoot,
+    )
+    .is_err()
+);
+// 用途参数单独校验，再与连接、使用处的模型合成预设配置。
+let parameters = BTreeMap::from([
+    ("temperature".to_owned(), ExtensionValue::Number(0.3)),
+    ("max_tokens".to_owned(), ExtensionValue::Integer(512)),
+]);
+PresetConfig::validate_parameters(&parameters)?;
+let preset = root.resolve_chat("usage-model", parameters)?;
+assert_eq!(preset.default_model(), "usage-model");
+assert_eq!(preset.endpoint(), "https://api.example.com/v1/chat/completions");
+# Ok::<(), GatewayError>(())
+```
 
 ## 可信入口
 
@@ -641,4 +697,4 @@ token 校验仅排除空值、空白/控制字符和超长值；没有随机生�
 只有该边界引入经评审的 serde/serde_json；纯运行层仍只依赖记忆核心与标准库。
 契约、包内核验依据与验收记录见 [G5 Hooks](../../docs/GATEWAY.md#hooks-适配)。
 
-R4 回归补充：窄契约故障桩覆盖成功 prepare 后的 infer 健康故障（同一实际模型探针零调用）及成功 infer 后的 finish 故障（账本无成功终态）；SearchMemory 四场景回归位于检索 crate，仅为 dev-dependency 集成，不改变运行层正常依赖。真实 Embedding/rerank/tokenizer 和真实对话模型仍未验证，详见 [REVIEW](../../docs/REVIEW.md#r4-离线工程与最终复核2026-10-13)。
+R4 回归补充：窄契约故障桩覆盖成功 prepare 后的 infer 健康故障（同一实际模型探针零调用）及成功 infer 后的 finish 故障（账本无成功终态）；SearchMemory 四场景回归位于检索 crate，仅为 dev-dependency 集成，不改变运行层正常依赖。真实 Embedding/rerank/tokenizer 和真实对话模型仍未验证，详见 [REVIEW](../../docs/REVIEW.md#rag-离线工程r0r4真实门未验证)。

@@ -4,17 +4,29 @@
 
 每次线上 Send 生成一个不可从外部构造的 `ExternalRequestTicket`，绑定本轮与对应 `WorkflowRuntime` 实例。`take_external_request` 只返回一次不可变 `ExternalInput` 与票据；`complete_external(ticket, outcome, now_ms)` 在取走 pending 前核验票据，重复、跨轮、跨实例、撤权及迟到回调都不会消耗或破坏正确在途请求。没有任何省略票据的完成入口。
 
+受信宿主可通过 `ChatApplication::preset_catalog()` 读取当前已发布的非秘密预设目录快照（ID、标签、供应商、模型和 endpoint）。该入口不返回凭据、不签发授权，也不表示允许发送；生成或其他独立用途必须由宿主按对应用途另行解析和授权。
+
 `with_memory` 接收实现 `ChatMemory` 的宿主适配，`enable_history` 接收 `ChatHistory` 和显式 RawRetention。`HistoryAccess` 只在一次受信持久化调用内提供现有原文权限；不得序列化活句柄。适配错误链保留，公开错误文案不输出正文／路径。应用仍无文件、网络或系统时钟访问；宿主持久化时须注入 Unix epoch 毫秒。恢复只读历史，不续跑未结请求，取消／未知恢复结果保守隔离。原 `new` 保留无 I/O 的离线测试行为。
 
 ## 伙伴身份与配置
 
 `BuddyRegistry` 是零 I/O 的受信伙伴注册表；宿主适配器负责 ID 种子、持久化和应用组合。注册表最多 8 个档案。ID 首字符必须是 ASCII 字母或数字，后续只允许字母、数字、点、下划线或连字符，最多 64 字节；显示名最多 64 个 Unicode 标量且拒绝控制字符。人设必须含非空白字符、最多 4096 个 Unicode 标量，允许 LF/CR/TAB，拒绝其他控制字符，以保留旧合法多行设置。创建只接收 ID、显示名和人设，不复制私密经历，也不设置模型、凭据或外传许可。`create`、`switch`、`rename` 和 `commit_configuration` 都要求预期注册表修订；改名和配置提交另要求预期档案修订。修订在安全整数耗尽时拒绝，不回绕。
 
-档案摘要仅含 ID、显示名和档案/人设/模型版本。受信 Rust 宿主可经 `BuddyRegistry::profile` 读取完整档案；`BuddyModelConfiguration` 仅含 endpoint、model 和所绑定的 preset ID，不含 API Key 或发送许可。配置提交将人设内容与模型绑定及其版本作为一个档案状态更新；更改人设推进人设版本，所有配置提交推进模型版本与档案版本。创建、切换和档案提交均推进注册表修订。
+档案摘要仅含 ID、显示名和档案/人设/模型版本。受信 Rust 宿主可经 `BuddyRegistry::profile` 读取完整档案；`BuddyModelConfiguration` 是伙伴的聊天用途：`new(endpoint, model, preset_id)` 构造历史内联端点配置，`for_connection(connection_id, model, parameters)` 引用应用级连接并保存受支持参数。两者都不含 API Key 或发送许可。配置提交将人设内容与模型绑定及其版本作为一个档案状态更新；更改人设推进人设版本，所有配置提交推进模型版本与档案版本。创建、切换和档案提交均推进注册表修订。
 
 注册表故障处置由 `moe-desktop-adapters::BuddyStorage` 收口，不扩大 `ChatApplication` 的普通业务访问权限。创建可能先为候选身份准备隔离原文；若准备或注册表发布失败，适配器以持久候选标记保留现场并拒绝再次签发身份。注册表结果为 `Unknown` 时，宿主仍可通过适配器提供的已加载实例私有票据结算、只读检查及预期草稿水位绑定的全伙伴 Quit 处置入口完成安全退出。
 
 `ChatApplication::with_memory_and_identity(process_generation, memory, identity, persona_revision, model_revision, persona)` 注入实际 `PetIdentity` 与受信版本。旧 `new` / `with_memory` 继续使用 `offline-companion`。`identity()` 和 `AppSnapshot::companion` 返回稳定实例 ID；面板控制器的 `companion()` 返回同一 ID 的 `&str`。显示名、人设和素材不是身份。恢复模型绑定用 `configure_model_binding(settings, model_revision, persona_revision, preset_id)`，调用前应由宿主按已提交的档案版本打开应用。`preflight_model_binding` 无副作用地检查候选绑定；持久化宿主仍须以真实发布回执为准。`preflight_buddy_switch` 在待关闭确认、本地执行/展示未完成或存储结果未知时拒绝切换，不消费草稿。恢复设置时必须把 `allow_transmission` 置为 false，并重新显式配置凭据与许可。
+
+## 应用级连接与聊天用途（C1）
+
+`ConnectionCatalog` 是零 I/O 的应用级连接目录：`create/update/delete` 以目录修订和连接版本做 CAS，每次成功都推进修订；版本取自目录级单调计数，删除再建不复用版本。容量上限为 `MAX_CONNECTIONS`，标识规则同伙伴 ID（`ConnectionId`）；恢复时版本与下一个版本号都必须落在 JavaScript 安全整数范围内。连接配置是运行层的 `ConnectionConfig`（名称、协议、服务地址、地址种类），在构造时即校验，因此非法配置进不了目录。`delete` 必须传入调用方算出的全部 `ConnectionReference`，只要非空就返回 `ConnectionError::InUse` 并保持目录不变：列出引用是类型上的义务，不靠调用方自觉。`check_version(id, expected_version)` 复验调用方选中连接时看到的版本：连接缺失为 `NotFound`，版本不一致为 `StaleConnection`；引用连接的提交在落盘前必须经过这里。
+
+伙伴的聊天用途由 `BuddyModelConfiguration` 表达，有两种来源：`UsageConnection::Inline` 是历史内联端点（完整请求地址随档案保存），`UsageConnection::Connection` 引用连接并保存模型与参数。两个伙伴引用同一连接时，各自的模型与参数互不影响。`resolve(catalog, persona, allow_transmission)` 把用途解析为 `ChatUsageSettings`：连接给出名称、协议与完整请求路径；引用缺失为 `UsageResolveError::ConnectionMissing`，协议未适配为 `Unsupported`，不回退到其他地址。`ConnectionSummary::chat_endpoint` 解析目录条目的完整请求路径，`ChatUsageSettings::validate` 复验一个用途能合成合法预设，供存储在发布前核对全部引用用途。`BuddyRegistry::connection_references` 列出引用某连接的全部伙伴；`touch_connection_usages` 在连接变化后推进这些伙伴的模型配置版本，人设不变，没有引用时注册表保持不变。因此未被引用的连接改址不推进伙伴修订，引用它的提交不能只靠伙伴修订做栅栏，必须另行携带并复验连接版本（`check_version`）。
+
+受信宿主用 `ChatApplication::configure_usage_binding(usage, model_revision, persona_revision)` 应用解析后的用途，`preflight_usage_binding` 做无副作用预检；版本、人设、在途请求与存储未知的规则同历史绑定，`configure_model_binding` / `preflight_model_binding` 现在只是历史内联配置的包装。应用内的预设目录只含这一条生效配置：ID 为连接 ID 或历史预设 ID，地址为解析后的完整请求路径，因此生成等其他用途仍从同一目录取数。`chat_usage_settings()` 只读返回当前生效的非秘密用途；`take_external_request()` 交出的 `ExternalRequest::connection_id()` 标明本次请求引用的连接（历史内联为 `None`），宿主据此选择进程内凭据。用途配置在有在途请求期间不可变更，所以取请求时读到的连接与派发时一致。撤权清空用途。
+
+跨端命令、快照字段、错误码与存档格式见 [C1 契约](../../docs/GATEWAY.md#c1-应用级连接预设与用途配置契约2026-11-28)。
 
 ## 逻辑会话（首批）
 
@@ -84,4 +96,4 @@ U2 的受信业务组合边界：复用记忆、API 预设、Agent 流程、诊�
 
 `AppError::public_code()/public_message()` 只返回固定安全类别（如 `empty_input`、`input_too_large`、`unknown_preset`、`panel_not_open`、`panel_not_visible`、`revoked`、`confirm_stale`、`gateway_rejected`、`memory_rejected`、`agent_failed`、`diagnostics_rejected`、`panel_callback_failed`、`stale_external_ticket`、`reply_parse_failed`、`display_failed` 等）；`Error::source` 保留网关/记忆/诊断/UI 内核的原始错误链，链上类型均不携带正文或凭据。快照 `revision` 随每次 `dispatch` 前进，且溢出检查前置于命令执行（不会执行后再报 `NotExecuted`）；`mode`/`external_transmission_allowed` 反映当前模型配置与允许状态。 取消已确认时原始阶段错误仍在主 source 链；处置失败时 `disposition_error()` 可独立检查附加处置错误，不把两类错误或未知终态吞掉。同一已受理回调的业务/存储/展示独立失败经 `retained_error()` 保留附加错误，任一未知副作用使组合结果保持 `Unknown`。`display_failed` 的主 source 链保留展示失败原始错误，且仅表示回复已提交、展示未发布（`publish` 节点与 `published` 标志同步反映）。
 
-定向回归见 `tests/chat_app_flow.rs`（新建/切换/归档、分会话草稿、目录修订拒旧命令、归档只读、关闭确认保护，以及原有发送、记忆、预设、诊断、UI 生命周期和撤权）、`tests/external_model.rs`（截止等号外部 Unknown 隔离许可、跨会话旧票据不消费正确 pending、维护先于 checkpoint、未知取消不误报 settled，以及票据/七阶段/撤权/存储失败回归）与 `tests/memory_management.rs`。跨重启、超过 4096 轮、段容量、期限、目录和逐点故障在 `moe-desktop-adapters` 合成临时根回归；运行层、记忆核心与 UI 内核的语义由各自 crate 的测试保证。
+定向回归见 `tests/chat_app_flow.rs`（新建/切换/归档、分会话草稿、目录修订拒旧命令、归档只读、关闭确认保护，以及原有发送、记忆、预设、诊断、UI 生命周期和撤权）、`tests/external_model.rs`（截止等号外部 Unknown 隔离许可、跨会话旧票据不消费正确 pending、维护先于 checkpoint、未知取消不误报 settled，以及票据/七阶段/撤权/存储失败回归）、`tests/memory_management.rs` 与 `tests/connection_usage.rs`（连接用途绑定的解析地址、模型与参数进入同一份请求，第二轮请求携带第一轮的用户消息与回复且连接、模型、参数不变，历史内联端点原样保留，过期版本、未支持参数与在途请求的拒绝，以及确定失败只收口一次、重复票据被拒且会话仍可显式重发）。跨重启、超过 4096 轮、段容量、期限、目录和逐点故障在 `moe-desktop-adapters` 合成临时根回归；运行层、记忆核心与 UI 内核的语义由各自 crate 的测试保证。

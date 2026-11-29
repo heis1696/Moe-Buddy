@@ -3,6 +3,7 @@
 
 mod app;
 mod buddy;
+pub mod connections;
 pub mod contract;
 mod error;
 pub mod panels;
@@ -18,7 +19,12 @@ pub use app::ChatApplication;
 pub use buddy::{
     BuddyError, BuddyId, BuddyModelConfiguration, BuddyProfile, BuddyRegistry,
     BuddyRegistrySnapshot, BuddySummary, MAX_BUDDIES, MAX_BUDDY_ID_BYTES, MAX_BUDDY_LABEL_CHARS,
-    MAX_PERSONA_CHARS,
+    MAX_PERSONA_CHARS, UsageConnection, UsageResolveError,
+};
+pub use connections::{
+    BUDDY_CHAT_REFERENCE, Connection, ConnectionCatalog, ConnectionCatalogSnapshot,
+    ConnectionError, ConnectionId, ConnectionReference, ConnectionSummary, MAX_CONNECTION_ID_BYTES,
+    MAX_CONNECTIONS,
 };
 pub use contract::*;
 pub use error::{AppError, ExecutionDisposition};

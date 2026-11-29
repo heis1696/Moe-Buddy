@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::format;
 
 use moe_agent_runtime::{
-    CredentialRef, ExtensionValue, GatewayError, PresetConfig, PresetId, PresetPurpose,
-    PresetRegistry,
+    ConnectionConfig, CredentialRef, EndpointKind, ExtensionValue, GatewayError, PresetConfig,
+    PresetId, PresetPurpose, PresetRegistry,
 };
 
 fn config(name: &str, endpoint: &str) -> PresetConfig {
@@ -442,4 +442,274 @@ fn invalid_configuration_and_failed_mutations_do_not_change_state() {
             .display_name(),
         "Stable"
     );
+}
+
+fn connection(
+    name: &str,
+    protocol: &str,
+    endpoint: &str,
+    endpoint_kind: EndpointKind,
+) -> ConnectionConfig {
+    ConnectionConfig::new(name, protocol, endpoint, endpoint_kind).unwrap()
+}
+
+#[test]
+fn service_root_resolves_exactly_one_complete_chat_request_path() {
+    for (endpoint, expected) in [
+        (
+            "https://api.example.com",
+            "https://api.example.com/chat/completions",
+        ),
+        (
+            "https://api.example.com/",
+            "https://api.example.com/chat/completions",
+        ),
+        (
+            "https://api.example.com/v1",
+            "https://api.example.com/v1/chat/completions",
+        ),
+        (
+            "https://api.example.com/v1/",
+            "https://api.example.com/v1/chat/completions",
+        ),
+        (
+            "http://127.0.0.1:8080",
+            "http://127.0.0.1:8080/chat/completions",
+        ),
+        (
+            "https://api.example.com/prefix//v1",
+            "https://api.example.com/prefix//v1/chat/completions",
+        ),
+    ] {
+        let config = connection(
+            "Synthetic",
+            "openai-compatible",
+            endpoint,
+            EndpointKind::ServiceRoot,
+        );
+        assert_eq!(config.endpoint(), endpoint, "保存的地址不被改写");
+        assert_eq!(config.chat_endpoint().unwrap(), expected, "{endpoint}");
+    }
+}
+
+#[test]
+fn complete_endpoint_is_sent_verbatim_and_never_appended() {
+    for (protocol, endpoint) in [
+        (
+            "openai-compatible",
+            "https://api.example.com/v1/chat/completions",
+        ),
+        (
+            "custom-relay",
+            "https://relay.example.com/openai/deployments/synthetic",
+        ),
+        ("offline-fixture", "https://offline.invalid/v1"),
+    ] {
+        let config = connection("Legacy", protocol, endpoint, EndpointKind::Complete);
+        assert_eq!(config.chat_endpoint().unwrap(), endpoint);
+    }
+}
+
+#[test]
+fn service_root_rejects_complete_chat_paths_and_unadapted_protocols() {
+    for endpoint in [
+        "https://api.example.com/v1/chat/completions",
+        "https://api.example.com/v1/chat/completions/",
+        "https://api.example.com/chat/completions",
+    ] {
+        assert!(
+            ConnectionConfig::new(
+                "Double append",
+                "openai-compatible",
+                endpoint,
+                EndpointKind::ServiceRoot,
+            )
+            .is_err(),
+            "{endpoint}"
+        );
+    }
+    let unadapted = connection(
+        "Other",
+        "custom-relay",
+        "https://api.example.com",
+        EndpointKind::ServiceRoot,
+    );
+    assert_eq!(
+        unadapted.chat_endpoint(),
+        Err(GatewayError::UnsupportedCapability)
+    );
+    assert_eq!(
+        unadapted.resolve_chat("model", BTreeMap::new()).err(),
+        Some(GatewayError::UnsupportedCapability)
+    );
+}
+
+#[test]
+fn service_root_must_leave_room_for_the_resolved_chat_path() {
+    let host = "https://api.example.com/";
+    let room = 2_048 - host.len() - "/chat/completions".len();
+    let fits = format!("{host}{}", "a".repeat(room));
+    let config = connection(
+        "Fits",
+        "openai-compatible",
+        &fits,
+        EndpointKind::ServiceRoot,
+    );
+    assert_eq!(config.chat_endpoint().unwrap().len(), 2_048);
+    // 根地址本身仍在端点上限内，但追加聊天路径后超限：拒绝，避免写出无法绑定的连接。
+    let overflow = format!("{host}{}", "a".repeat(room + 1));
+    assert_eq!(
+        ConnectionConfig::new(
+            "Overflow",
+            "openai-compatible",
+            overflow,
+            EndpointKind::ServiceRoot
+        )
+        .err(),
+        Some(GatewayError::InvalidInput(
+            "service root leaves no room for the chat path"
+        ))
+    );
+    // 完整端点不追加路径，只受端点上限约束。
+    let complete = format!("{host}{}", "a".repeat(room));
+    assert!(
+        ConnectionConfig::new(
+            "Complete",
+            "openai-compatible",
+            complete,
+            EndpointKind::Complete
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn connection_config_reuses_strict_endpoint_name_and_protocol_validation() {
+    for endpoint in [
+        "http://example.com",
+        "http://localhost",
+        "https://user:secret@example.com",
+        "https://example.com?query=1",
+        "https://example.com#fragment",
+        "https://2130706433",
+        "api.example.com",
+    ] {
+        assert!(
+            ConnectionConfig::new(
+                "Synthetic",
+                "openai-compatible",
+                endpoint,
+                EndpointKind::Complete,
+            )
+            .is_err(),
+            "{endpoint}"
+        );
+    }
+    assert!(
+        ConnectionConfig::new(
+            "  ",
+            "openai-compatible",
+            "https://api.example.com",
+            EndpointKind::Complete,
+        )
+        .is_err()
+    );
+    assert!(
+        ConnectionConfig::new(
+            "Synthetic",
+            "has control\u{7}",
+            "https://api.example.com",
+            EndpointKind::Complete,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn resolve_chat_combines_connection_with_usage_model_and_parameters() {
+    let config = connection(
+        "Synthetic connection",
+        "openai-compatible",
+        "https://api.example.com",
+        EndpointKind::ServiceRoot,
+    );
+    let resolved = config
+        .resolve_chat(
+            "usage-model",
+            extensions(&[
+                ("temperature", ExtensionValue::Number(0.3)),
+                ("max_tokens", ExtensionValue::Integer(512)),
+            ]),
+        )
+        .unwrap();
+    assert_eq!(resolved.display_name(), "Synthetic connection");
+    assert_eq!(resolved.protocol(), "openai-compatible");
+    assert_eq!(
+        resolved.endpoint(),
+        "https://api.example.com/chat/completions"
+    );
+    assert_eq!(resolved.default_model(), "usage-model");
+    assert!(resolved.credential_ref().is_none());
+    assert_eq!(resolved.extensions().len(), 2);
+
+    assert_eq!(
+        config
+            .resolve_chat(
+                "usage-model",
+                extensions(&[("model", ExtensionValue::Text("attacker".into()))]),
+            )
+            .err(),
+        Some(GatewayError::UnsupportedParameter)
+    );
+    assert!(config.resolve_chat("  ", BTreeMap::new()).is_err());
+}
+
+#[test]
+fn parameter_validation_is_available_without_a_full_preset() {
+    assert!(
+        PresetConfig::validate_parameters(&extensions(&[("top_p", ExtensionValue::Number(0.9))]))
+            .is_ok()
+    );
+    assert_eq!(
+        PresetConfig::validate_parameters(&extensions(&[(
+            "stream",
+            ExtensionValue::Boolean(true)
+        )])),
+        Err(GatewayError::UnsupportedParameter)
+    );
+    assert_eq!(
+        PresetConfig::validate_parameters(&extensions(&[(
+            "temperature",
+            ExtensionValue::Number(2.5)
+        )])),
+        Err(GatewayError::UnsupportedParameter)
+    );
+}
+
+#[test]
+fn endpoint_kind_round_trips_through_its_wire_names() {
+    for kind in [EndpointKind::Complete, EndpointKind::ServiceRoot] {
+        assert_eq!(EndpointKind::parse(kind.as_str()), Some(kind));
+    }
+    assert_eq!(EndpointKind::parse("root"), None);
+    assert_eq!(EndpointKind::parse(""), None);
+}
+
+#[test]
+fn connection_debug_exposes_only_the_address_kind() {
+    let config = connection(
+        "PRIVATE-CONNECTION-NAME",
+        "private-protocol",
+        "https://private.example.com/private-path",
+        EndpointKind::ServiceRoot,
+    );
+    let debug = format!("{config:?}");
+    for private in [
+        "PRIVATE-CONNECTION-NAME",
+        "private-protocol",
+        "private-path",
+    ] {
+        assert!(!debug.contains(private));
+    }
+    assert!(debug.contains("ServiceRoot"));
 }

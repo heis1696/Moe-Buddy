@@ -254,8 +254,14 @@ impl ChatCore {
     pub(crate) fn take_external_request(&mut self) -> Option<ExternalRequest> {
         let turn = self.pending_external.as_ref()?;
         let input = self.external_input.take()?;
+        // 用途配置在有在途请求期间不可变更，因此这里读到的连接与派发时一致。
+        let connection_id = self
+            .chat_usage
+            .as_ref()
+            .and_then(|usage| usage.connection_id.clone());
         Some(ExternalRequest::new(
             input,
+            connection_id,
             ExternalRequestTicket::new(self.ticket_owner.clone(), turn.id),
         ))
     }

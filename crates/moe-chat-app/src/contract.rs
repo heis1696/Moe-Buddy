@@ -1,9 +1,13 @@
 //! Narrow commands and read-only snapshots for the trusted text-chat host.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
-use moe_agent_runtime::{ExternalInput, PresentationEvent, WorkflowStatus, WorkflowStepProgress};
+use moe_agent_runtime::{
+    ExtensionValue, ExternalInput, GatewayError, PresentationEvent, PresetConfig, WorkflowStatus,
+    WorkflowStepProgress,
+};
 
 pub const MAX_TEXT_BYTES: usize = 8_000;
 pub const MAX_LOGICAL_SESSIONS: usize = 64;
@@ -22,6 +26,58 @@ pub struct ModelSettings {
     pub model: String,
     pub persona: String,
     pub allow_transmission: bool,
+}
+
+/// 解析后的伙伴聊天用途配置（非秘密）。地址取自所引用的连接或历史内联
+/// 端点，模型与参数属于使用处；发送许可是宿主逐进程授予的运行期状态。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatUsageSettings {
+    /// 应用级连接 ID；历史内联端点为 `None`。
+    pub connection_id: Option<String>,
+    /// 进入伙伴预设目录的稳定 ID：连接 ID 或历史预设 ID。
+    pub preset_id: String,
+    pub label: String,
+    pub protocol: String,
+    /// 一次聊天的完整请求路径。
+    pub endpoint: String,
+    pub model: String,
+    pub parameters: BTreeMap<String, ExtensionValue>,
+    pub persona: String,
+    pub allow_transmission: bool,
+}
+
+impl ChatUsageSettings {
+    /// 历史内联配置：完整请求地址与模型随伙伴档案保存，原样发送。
+    pub(crate) fn inline(settings: &ModelSettings, preset_id: &str) -> Self {
+        Self {
+            connection_id: None,
+            preset_id: preset_id.to_owned(),
+            label: String::from("我的模型"),
+            protocol: String::from("openai-compatible"),
+            endpoint: settings.endpoint.clone(),
+            model: settings.model.clone(),
+            parameters: BTreeMap::new(),
+            persona: settings.persona.clone(),
+            allow_transmission: settings.allow_transmission,
+        }
+    }
+
+    /// 合成进入伙伴预设目录的配置；地址、模型与参数在此一并复验。
+    pub(crate) fn preset_config(&self) -> Result<PresetConfig, GatewayError> {
+        PresetConfig::new(
+            self.label.clone(),
+            self.protocol.clone(),
+            self.endpoint.clone(),
+            None,
+            self.model.clone(),
+            self.parameters.clone(),
+        )
+    }
+
+    /// 复验用途能合成合法预设：完整请求地址、模型与受支持参数。
+    pub fn validate(&self) -> Result<(), GatewayError> {
+        self.preset_config().map(|_| ())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -304,17 +360,33 @@ pub struct DiagnosticSnapshot {
 /// with the host result. There is no completion entry point that omits it.
 pub struct ExternalRequest {
     input: ExternalInput,
+    /// 本次请求实际引用的应用级连接；历史内联端点为 `None`。
+    /// 宿主据此选择进程内凭据，不另行推断。
+    connection_id: Option<String>,
     ticket: ExternalRequestTicket,
 }
 
 impl ExternalRequest {
-    pub(crate) fn new(input: ExternalInput, ticket: ExternalRequestTicket) -> Self {
-        Self { input, ticket }
+    pub(crate) fn new(
+        input: ExternalInput,
+        connection_id: Option<String>,
+        ticket: ExternalRequestTicket,
+    ) -> Self {
+        Self {
+            input,
+            connection_id,
+            ticket,
+        }
     }
 
     /// The immutable plaintext request for the host transport.
     pub fn input(&self) -> &ExternalInput {
         &self.input
+    }
+
+    /// 应用级连接 ID；历史内联端点配置为 `None`。
+    pub fn connection_id(&self) -> Option<&str> {
+        self.connection_id.as_deref()
     }
 
     /// The completion ticket; callers normally split it out with [`Self::into_parts`].

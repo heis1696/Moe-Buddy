@@ -1,7 +1,12 @@
 //! Trusted, bounded companion profiles. Persistence and identifier entropy stay
 //! in the host adapter; this module owns validation and revision transitions.
 
-use crate::{MAX_SAFE_INTEGER, ModelSettings};
+use crate::connections::{
+    BUDDY_CHAT_REFERENCE, ConnectionCatalog, ConnectionId, ConnectionReference,
+};
+use crate::{ChatUsageSettings, MAX_SAFE_INTEGER};
+use moe_agent_runtime::{ExtensionValue, GatewayError, PresetConfig};
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 
@@ -40,62 +45,187 @@ impl BuddyId {
     }
 }
 
+/// 伙伴聊天用途引用的连接来源。
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UsageConnection {
+    /// 历史内联端点：完整请求地址随伙伴档案保存，原样发送，不追加路径。
+    Inline { endpoint: String, preset_id: String },
+    /// 应用级连接预设；地址与协议由连接目录提供。
+    Connection(ConnectionId),
+}
+
+/// 伙伴的聊天用途配置：引用连接，并独立保存模型与受支持参数。
+/// 两个伙伴引用同一连接时，各自的模型与参数互不影响。
+#[derive(Clone, Debug, PartialEq)]
 pub struct BuddyModelConfiguration {
-    endpoint: String,
+    connection: UsageConnection,
     model: String,
-    preset_id: String,
+    parameters: BTreeMap<String, ExtensionValue>,
 }
 
 impl BuddyModelConfiguration {
+    /// 历史内联配置：完整请求地址与模型随伙伴档案保存，不带参数。
     pub fn new(
         endpoint: impl Into<String>,
         model: impl Into<String>,
         preset_id: impl Into<String>,
     ) -> Result<Self, BuddyError> {
         let endpoint = endpoint.into();
-        let model = model.into();
         let preset_id = preset_id.into();
-        if endpoint.is_empty()
-            || endpoint.len() > 2_048
-            || endpoint.chars().any(char::is_control)
-            || model.is_empty()
-            || model.chars().count() > 128
-            || model.chars().any(char::is_control)
-        {
+        if endpoint.is_empty() || endpoint.len() > 2_048 || endpoint.chars().any(char::is_control) {
             return Err(BuddyError::InvalidConfiguration);
         }
         validate_identifier(&preset_id, 64).map_err(|_| BuddyError::InvalidConfiguration)?;
         Ok(Self {
-            endpoint,
-            model,
-            preset_id,
+            connection: UsageConnection::Inline {
+                endpoint,
+                preset_id,
+            },
+            model: validate_model(model.into())?,
+            parameters: BTreeMap::new(),
         })
     }
 
-    pub fn endpoint(&self) -> &str {
-        &self.endpoint
+    /// 引用应用级连接的用途配置；参数须在运行层允许集合内。
+    pub fn for_connection(
+        connection_id: ConnectionId,
+        model: impl Into<String>,
+        parameters: BTreeMap<String, ExtensionValue>,
+    ) -> Result<Self, BuddyError> {
+        PresetConfig::validate_parameters(&parameters).map_err(BuddyError::InvalidParameters)?;
+        Ok(Self {
+            connection: UsageConnection::Connection(connection_id),
+            model: validate_model(model.into())?,
+            parameters,
+        })
+    }
+
+    pub fn connection(&self) -> &UsageConnection {
+        &self.connection
+    }
+
+    /// 应用级连接 ID；历史内联端点配置为 `None`。
+    pub fn connection_id(&self) -> Option<&ConnectionId> {
+        match &self.connection {
+            UsageConnection::Inline { .. } => None,
+            UsageConnection::Connection(id) => Some(id),
+        }
     }
 
     pub fn model(&self) -> &str {
         &self.model
     }
 
-    pub fn preset_id(&self) -> &str {
-        &self.preset_id
+    pub fn parameters(&self) -> &BTreeMap<String, ExtensionValue> {
+        &self.parameters
     }
 
-    pub fn to_model_settings(&self, persona: &str) -> ModelSettings {
-        ModelSettings {
-            endpoint: self.endpoint.clone(),
+    /// 历史内联的完整请求地址；连接引用用途为 `None`。
+    pub fn endpoint(&self) -> Option<&str> {
+        match &self.connection {
+            UsageConnection::Inline { endpoint, .. } => Some(endpoint),
+            UsageConnection::Connection(_) => None,
+        }
+    }
+
+    /// 历史内联配置的预设 ID；连接引用用途为 `None`。
+    pub fn preset_id(&self) -> Option<&str> {
+        match &self.connection {
+            UsageConnection::Inline { preset_id, .. } => Some(preset_id),
+            UsageConnection::Connection(_) => None,
+        }
+    }
+
+    /// 解析为实际聊天配置：连接用途按目录取地址，历史内联端点原样使用。
+    /// 引用的连接缺失或其协议未适配聊天时明确失败，不回退到其他地址。
+    pub fn resolve(
+        &self,
+        catalog: &ConnectionCatalog,
+        persona: &str,
+        allow_transmission: bool,
+    ) -> Result<ChatUsageSettings, UsageResolveError> {
+        let (connection_id, preset_id, label, protocol, endpoint) = match &self.connection {
+            UsageConnection::Inline {
+                endpoint,
+                preset_id,
+            } => (
+                None,
+                preset_id.clone(),
+                String::from("我的模型"),
+                String::from("openai-compatible"),
+                endpoint.clone(),
+            ),
+            UsageConnection::Connection(id) => {
+                let connection = catalog
+                    .get(id.as_str())
+                    .ok_or(UsageResolveError::ConnectionMissing)?;
+                let config = connection.config();
+                let endpoint = config
+                    .chat_endpoint()
+                    .map_err(UsageResolveError::Unsupported)?;
+                (
+                    Some(id.as_str().to_owned()),
+                    id.as_str().to_owned(),
+                    config.display_name().to_owned(),
+                    config.protocol().to_owned(),
+                    endpoint,
+                )
+            }
+        };
+        Ok(ChatUsageSettings {
+            connection_id,
+            preset_id,
+            label,
+            protocol,
+            endpoint,
             model: self.model.clone(),
+            parameters: self.parameters.clone(),
             persona: persona.to_owned(),
-            allow_transmission: false,
+            allow_transmission,
+        })
+    }
+}
+
+/// 用途无法解析为可发送的聊天配置；原始配置保持不变。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UsageResolveError {
+    /// 引用的连接不在目录中。
+    ConnectionMissing,
+    /// 连接的协议未适配聊天，或地址无法解析为完整请求路径。
+    Unsupported(GatewayError),
+}
+
+impl fmt::Display for UsageResolveError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ConnectionMissing => {
+                formatter.write_str("referenced connection is not in the catalog")
+            }
+            Self::Unsupported(error) => write!(
+                formatter,
+                "connection cannot resolve a chat endpoint: {error}"
+            ),
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+impl Error for UsageResolveError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Unsupported(error) => Some(error),
+            Self::ConnectionMissing => None,
+        }
+    }
+}
+
+fn validate_model(model: String) -> Result<String, BuddyError> {
+    if model.is_empty() || model.chars().count() > 128 || model.chars().any(char::is_control) {
+        return Err(BuddyError::InvalidConfiguration);
+    }
+    Ok(model)
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct BuddyProfile {
     id: BuddyId,
     label: String,
@@ -194,7 +324,7 @@ pub struct BuddyRegistrySnapshot {
     pub buddies: Vec<BuddySummary>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BuddyRegistry {
     active_buddy_id: BuddyId,
     revision: u64,
@@ -376,6 +506,47 @@ impl BuddyRegistry {
         Ok(())
     }
 
+    /// 引用指定连接的伙伴聊天用途；删除连接前列出全部引用位置。
+    pub fn connection_references(&self, connection_id: &str) -> Vec<ConnectionReference> {
+        self.buddies
+            .iter()
+            .filter(|profile| references_connection(profile, connection_id))
+            .map(|profile| ConnectionReference {
+                kind: BUDDY_CHAT_REFERENCE,
+                owner_id: profile.id.as_str().to_owned(),
+                owner_label: profile.label.clone(),
+            })
+            .collect()
+    }
+
+    /// 连接配置变化后，推进全部引用该连接的伙伴的模型配置版本，使各实例
+    /// 按新地址重新绑定。人设不变；没有引用时注册表保持不变。
+    pub fn touch_connection_usages(
+        &mut self,
+        expected_revision: u64,
+        connection_id: &str,
+    ) -> Result<usize, BuddyError> {
+        self.check_revision(expected_revision)?;
+        let referencing: Vec<bool> = self
+            .buddies
+            .iter()
+            .map(|profile| references_connection(profile, connection_id))
+            .collect();
+        let touched = referencing.iter().filter(|flag| **flag).count();
+        if touched == 0 {
+            return Ok(0);
+        }
+        let next_registry_revision = next_revision(self.revision)?;
+        for (profile, references) in self.buddies.iter_mut().zip(referencing) {
+            if references {
+                profile.profile_revision = next_revision(profile.profile_revision)?;
+                profile.model_revision = next_revision(profile.model_revision)?;
+            }
+        }
+        self.revision = next_registry_revision;
+        Ok(touched)
+    }
+
     fn check_revision(&self, expected_revision: u64) -> Result<(), BuddyError> {
         if self.revision == expected_revision {
             Ok(())
@@ -392,12 +563,14 @@ impl BuddyRegistry {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BuddyError {
     InvalidId,
     InvalidLabel,
     InvalidPersona,
     InvalidConfiguration,
+    /// 用途参数不在运行层允许集合内；保留原始校验错误。
+    InvalidParameters(GatewayError),
     InvalidRegistry,
     DuplicateId,
     NotFound,
@@ -414,6 +587,7 @@ impl fmt::Display for BuddyError {
             Self::InvalidLabel => "buddy label is invalid",
             Self::InvalidPersona => "buddy persona is invalid",
             Self::InvalidConfiguration => "buddy model configuration is invalid",
+            Self::InvalidParameters(_) => "buddy usage parameters are invalid",
             Self::InvalidRegistry => "buddy registry is invalid",
             Self::DuplicateId => "buddy identifier already exists",
             Self::NotFound => "buddy was not found",
@@ -425,10 +599,24 @@ impl fmt::Display for BuddyError {
     }
 }
 
-impl Error for BuddyError {}
+impl Error for BuddyError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::InvalidParameters(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 
 pub(crate) fn default_persona() -> &'static str {
     DEFAULT_PERSONA
+}
+
+fn references_connection(profile: &BuddyProfile, connection_id: &str) -> bool {
+    profile
+        .model()
+        .and_then(|model| model.connection_id())
+        .is_some_and(|id| id.as_str() == connection_id)
 }
 
 fn validate_profile(profile: &BuddyProfile) -> Result<(), BuddyError> {
@@ -602,7 +790,16 @@ mod tests {
         assert_eq!(configured.persona_revision(), 2);
         assert_eq!(configured.model_revision(), 2);
         assert_eq!(configured.persona(), "persona two");
-        assert_eq!(configured.model().unwrap().preset_id(), "synthetic-preset");
+        assert_eq!(
+            configured.model().unwrap().preset_id(),
+            Some("synthetic-preset")
+        );
+        assert_eq!(
+            configured.model().unwrap().endpoint(),
+            Some("http://127.0.0.1:8080/v1/chat/completions")
+        );
+        assert_eq!(configured.model().unwrap().connection_id(), None);
+        assert!(configured.model().unwrap().parameters().is_empty());
 
         assert_eq!(
             registry.rename(after_switch, &second, profile_revision, "stale"),
@@ -671,5 +868,258 @@ mod tests {
                 .all(|profile| profile.model().is_none()
                     || profile.id() == registry.active_buddy_id())
         );
+    }
+
+    fn parameters(entries: &[(&str, ExtensionValue)]) -> BTreeMap<String, ExtensionValue> {
+        entries
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), value.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn connection_usages_keep_independent_models_and_parameters() {
+        let mut registry = BuddyRegistry::offline_default();
+        let offline_id = registry.active_buddy_id().clone();
+        let shared = ConnectionId::new("conn-shared").unwrap();
+        let first = BuddyModelConfiguration::for_connection(
+            shared.clone(),
+            "model-a",
+            parameters(&[("temperature", ExtensionValue::Number(0.7))]),
+        )
+        .unwrap();
+        registry
+            .commit_configuration(1, &offline_id, 1, "persona one", first)
+            .unwrap();
+        let second_id = BuddyId::new("buddy-test-2").unwrap();
+        registry
+            .create(2, second_id.clone(), "second", "persona two")
+            .unwrap();
+        let second = BuddyModelConfiguration::for_connection(
+            shared.clone(),
+            "model-b",
+            parameters(&[("max_tokens", ExtensionValue::Integer(256))]),
+        )
+        .unwrap();
+        let second_profile = registry.profile(&second_id).unwrap().profile_revision();
+        registry
+            .commit_configuration(3, &second_id, second_profile, "persona two", second)
+            .unwrap();
+
+        let offline = registry.profile(&offline_id).unwrap().model().unwrap();
+        let second = registry.profile(&second_id).unwrap().model().unwrap();
+        assert_eq!(offline.connection_id(), Some(&shared));
+        assert_eq!(second.connection_id(), Some(&shared));
+        assert_eq!(offline.model(), "model-a");
+        assert_eq!(second.model(), "model-b");
+        assert_eq!(offline.parameters().len(), 1);
+        assert_eq!(second.parameters().len(), 1);
+        assert!(offline.parameters().contains_key("temperature"));
+        assert!(second.parameters().contains_key("max_tokens"));
+
+        // 只改其中一人的参数：另一人的模型与参数保持原值。
+        let changed = BuddyModelConfiguration::for_connection(
+            shared.clone(),
+            "model-a",
+            parameters(&[("temperature", ExtensionValue::Number(0.1))]),
+        )
+        .unwrap();
+        registry
+            .commit_configuration(4, &offline_id, 2, "persona one", changed)
+            .unwrap();
+        let offline = registry.profile(&offline_id).unwrap().model().unwrap();
+        let second = registry.profile(&second_id).unwrap().model().unwrap();
+        assert_eq!(
+            offline.parameters().get("temperature"),
+            Some(&ExtensionValue::Number(0.1))
+        );
+        assert_eq!(offline.model(), "model-a");
+        assert_eq!(second.model(), "model-b");
+        assert_eq!(
+            second.parameters().get("max_tokens"),
+            Some(&ExtensionValue::Integer(256))
+        );
+        assert!(second.parameters().get("temperature").is_none());
+
+        let references = registry.connection_references("conn-shared");
+        assert_eq!(references.len(), 2);
+        assert_eq!(references[0].owner_id, offline_id.as_str());
+        assert_eq!(references[0].owner_label, "离线验收伙伴");
+        assert_eq!(references[1].owner_id, second_id.as_str());
+        assert_eq!(references[0].kind, BUDDY_CHAT_REFERENCE);
+        assert!(registry.connection_references("conn-missing").is_empty());
+    }
+
+    #[test]
+    fn usage_rejects_unsupported_parameters_and_invalid_models() {
+        let shared = ConnectionId::new("conn-shared").unwrap();
+        assert_eq!(
+            BuddyModelConfiguration::for_connection(
+                shared.clone(),
+                "model",
+                parameters(&[("stream", ExtensionValue::Boolean(true))]),
+            )
+            .err(),
+            Some(BuddyError::InvalidParameters(
+                GatewayError::UnsupportedParameter
+            ))
+        );
+        assert!(matches!(
+            BuddyModelConfiguration::for_connection(shared, "", BTreeMap::new()),
+            Err(BuddyError::InvalidConfiguration)
+        ));
+        assert!(matches!(
+            BuddyModelConfiguration::new("", "model", "preset"),
+            Err(BuddyError::InvalidConfiguration)
+        ));
+    }
+
+    #[test]
+    fn usage_resolution_takes_the_address_from_the_connection_or_keeps_inline_verbatim() {
+        let mut catalog = ConnectionCatalog::empty();
+        catalog
+            .create(
+                1,
+                ConnectionId::new("conn-root").unwrap(),
+                moe_agent_runtime::ConnectionConfig::new(
+                    "Root",
+                    "openai-compatible",
+                    "https://api.example.com/v1/",
+                    moe_agent_runtime::EndpointKind::ServiceRoot,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        catalog
+            .create(
+                2,
+                ConnectionId::new("conn-other-protocol").unwrap(),
+                moe_agent_runtime::ConnectionConfig::new(
+                    "Other",
+                    "custom-relay",
+                    "https://api.example.com",
+                    moe_agent_runtime::EndpointKind::ServiceRoot,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let usage = BuddyModelConfiguration::for_connection(
+            ConnectionId::new("conn-root").unwrap(),
+            "usage-model",
+            parameters(&[("top_p", ExtensionValue::Number(0.9))]),
+        )
+        .unwrap();
+        let resolved = usage.resolve(&catalog, "persona", true).unwrap();
+        assert_eq!(resolved.connection_id.as_deref(), Some("conn-root"));
+        assert_eq!(resolved.preset_id, "conn-root");
+        assert_eq!(resolved.label, "Root");
+        assert_eq!(resolved.protocol, "openai-compatible");
+        assert_eq!(
+            resolved.endpoint,
+            "https://api.example.com/v1/chat/completions"
+        );
+        assert_eq!(resolved.model, "usage-model");
+        assert_eq!(resolved.parameters.len(), 1);
+        assert!(resolved.allow_transmission);
+
+        let missing = BuddyModelConfiguration::for_connection(
+            ConnectionId::new("conn-missing").unwrap(),
+            "usage-model",
+            BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            missing.resolve(&catalog, "persona", false).err(),
+            Some(UsageResolveError::ConnectionMissing)
+        );
+        let unadapted = BuddyModelConfiguration::for_connection(
+            ConnectionId::new("conn-other-protocol").unwrap(),
+            "usage-model",
+            BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            unadapted.resolve(&catalog, "persona", false).err(),
+            Some(UsageResolveError::Unsupported(
+                GatewayError::UnsupportedCapability
+            ))
+        );
+
+        // 历史内联端点原样进入请求地址，不被追加或改写。
+        let inline = BuddyModelConfiguration::new(
+            "http://127.0.0.1:9/v1/chat/completions",
+            "legacy-model",
+            "legacy-preset",
+        )
+        .unwrap();
+        let resolved = inline.resolve(&catalog, "persona", false).unwrap();
+        assert_eq!(resolved.connection_id, None);
+        assert_eq!(resolved.preset_id, "legacy-preset");
+        assert_eq!(resolved.label, "我的模型");
+        assert_eq!(resolved.protocol, "openai-compatible");
+        assert_eq!(resolved.endpoint, "http://127.0.0.1:9/v1/chat/completions");
+        assert_eq!(resolved.model, "legacy-model");
+        assert!(resolved.parameters.is_empty());
+        assert!(!resolved.allow_transmission);
+    }
+
+    #[test]
+    fn touching_a_connection_advances_only_referencing_buddies() {
+        let mut registry = BuddyRegistry::offline_default();
+        let offline_id = registry.active_buddy_id().clone();
+        let shared = ConnectionId::new("conn-shared").unwrap();
+        registry
+            .commit_configuration(
+                1,
+                &offline_id,
+                1,
+                crate::buddy::default_persona(),
+                BuddyModelConfiguration::for_connection(shared.clone(), "model-a", BTreeMap::new())
+                    .unwrap(),
+            )
+            .unwrap();
+        let second_id = BuddyId::new("buddy-test-2").unwrap();
+        registry
+            .create(2, second_id.clone(), "second", "persona")
+            .unwrap();
+        let third_id = BuddyId::new("buddy-test-3").unwrap();
+        registry
+            .create(3, third_id.clone(), "third", "persona")
+            .unwrap();
+        let third_profile = registry.profile(&third_id).unwrap().profile_revision();
+        registry
+            .commit_configuration(
+                4,
+                &third_id,
+                third_profile,
+                "third persona",
+                BuddyModelConfiguration::new(
+                    "http://127.0.0.1:9/v1/chat/completions",
+                    "legacy-model",
+                    "legacy-preset",
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let before = registry.buddies().to_vec();
+        assert_eq!(registry.revision(), 5);
+
+        assert_eq!(
+            registry.touch_connection_usages(4, "conn-shared"),
+            Err(BuddyError::StaleRegistry)
+        );
+        assert_eq!(registry.touch_connection_usages(5, "conn-missing"), Ok(0));
+        assert_eq!(registry.revision(), 5);
+        assert_eq!(registry.touch_connection_usages(5, "conn-shared"), Ok(1));
+        assert_eq!(registry.revision(), 6);
+        let after = registry.buddies();
+        assert_eq!(
+            after[0].profile_revision(),
+            before[0].profile_revision() + 1
+        );
+        assert_eq!(after[0].model_revision(), before[0].model_revision() + 1);
+        assert_eq!(after[0].persona_revision(), before[0].persona_revision());
+        assert_eq!(after[1], before[1]);
+        assert_eq!(after[2], before[2]);
     }
 }

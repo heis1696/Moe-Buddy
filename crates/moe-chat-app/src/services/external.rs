@@ -202,48 +202,27 @@ impl ChatCore {
         persona_version: u64,
         preset_id: &str,
     ) -> Result<(), AppError> {
-        self.preflight_model_binding(settings, model_version, persona_version, preset_id)?;
-        self.ensure_active().map_err(AppError::not_executed)?;
-        if self.pending_external.is_some() {
-            return Err(AppError::rejection(
-                "request_pending",
-                "请等待当前请求结束再修改设置",
-                "pending external request",
-            )
-            .not_executed());
-        }
-        if model_version <= self.settings_version
-            || model_version > crate::MAX_SAFE_INTEGER
-            || persona_version == 0
-            || persona_version > crate::MAX_SAFE_INTEGER
-            || (settings.persona == self.persona_text && persona_version != self.persona_version)
-            || (settings.persona != self.persona_text && persona_version <= self.persona_version)
-        {
-            return Err(AppError::rejection(
-                "stale_buddy_configuration",
-                "伙伴配置版本已变化",
-                "buddy configuration versions are stale",
-            )
-            .not_executed());
-        }
-        if !crate::buddy::valid_persona(&settings.persona) {
-            return Err(AppError::rejection(
-                "invalid_persona",
-                "人设不能为空且最多 4096 字",
-                "invalid persona",
-            )
-            .not_executed());
-        }
-        let config = PresetConfig::new(
-            "我的模型",
-            "openai-compatible",
-            &settings.endpoint,
-            None,
-            &settings.model,
-            BTreeMap::new(),
+        self.configure_usage_binding(
+            &crate::ChatUsageSettings::inline(settings, preset_id),
+            model_version,
+            persona_version,
         )
-        .map_err(|error| AppError::from_gateway(error).not_executed())?;
-        let id = PresetId::new(preset_id)
+    }
+
+    /// 按解析后的用途配置绑定聊天预设：连接给出的协议与完整请求地址，
+    /// 加上使用处的模型与受支持参数。版本、许可与人设规则同历史绑定。
+    pub(crate) fn configure_usage_binding(
+        &mut self,
+        usage: &crate::ChatUsageSettings,
+        model_version: u64,
+        persona_version: u64,
+    ) -> Result<(), AppError> {
+        self.ensure_active().map_err(AppError::not_executed)?;
+        self.preflight_usage_binding(usage, model_version, persona_version)?;
+        let config = usage
+            .preset_config()
+            .map_err(|error| AppError::from_gateway(error).not_executed())?;
+        let id = PresetId::new(usage.preset_id.clone())
             .map_err(|error| AppError::from_gateway(error).not_executed())?;
         let mut registry =
             PresetRegistry::new(4).map_err(|error| AppError::from_gateway(error).not_executed())?;
@@ -253,16 +232,16 @@ impl ChatCore {
         registry
             .bind(PresetPurpose::Chat, id.clone())
             .map_err(|error| AppError::from_gateway(error).not_executed())?;
-        if settings.persona != self.persona_text {
+        if usage.persona != self.persona_text {
             self.memory.set_identity_view(
                 &self.identity,
                 persona_version,
-                &settings.persona,
+                &usage.persona,
                 vec![self.persona_source.clone()],
             )?;
         }
         let sources = self.grant_sources();
-        let policy = if settings.allow_transmission {
+        let policy = if usage.allow_transmission {
             ReadPolicy::model_transmission(model_version, sources)
         } else {
             ReadPolicy::offline(model_version, sources)
@@ -274,18 +253,19 @@ impl ChatCore {
             })?;
         self.settings_version = model_version;
         self.persona_version = persona_version;
-        self.persona_text = settings.persona.clone();
-        self.presets = registry;
+        self.persona_text = usage.persona.clone();
+        self.chat_usage = Some(usage.clone());
         self.preset_ids = vec![id];
         self.preset_catalog = vec![PresetSnapshot {
-            id: preset_id.to_owned(),
-            label: "我的模型".into(),
-            provider: "openai-compatible".into(),
-            endpoint: settings.endpoint.clone(),
-            model: settings.model.clone(),
+            id: usage.preset_id.clone(),
+            label: usage.label.clone(),
+            provider: usage.protocol.clone(),
+            endpoint: usage.endpoint.clone(),
+            model: usage.model.clone(),
         }];
+        self.presets = registry;
         self.online = true;
-        self.transmission_allowed = settings.allow_transmission;
+        self.transmission_allowed = usage.allow_transmission;
         Ok(())
     }
 
@@ -295,6 +275,20 @@ impl ChatCore {
         model_version: u64,
         persona_version: u64,
         preset_id: &str,
+    ) -> Result<(), AppError> {
+        self.preflight_usage_binding(
+            &crate::ChatUsageSettings::inline(settings, preset_id),
+            model_version,
+            persona_version,
+        )
+    }
+
+    /// 无副作用预检：复验版本、人设与在途请求，并确认用途能合成合法预设。
+    pub(crate) fn preflight_usage_binding(
+        &self,
+        usage: &crate::ChatUsageSettings,
+        model_version: u64,
+        persona_version: u64,
     ) -> Result<(), AppError> {
         self.ensure_active().map_err(AppError::not_executed)?;
         if self.storage_unknown {
@@ -317,8 +311,8 @@ impl ChatCore {
             || model_version > crate::MAX_SAFE_INTEGER
             || persona_version == 0
             || persona_version > crate::MAX_SAFE_INTEGER
-            || (settings.persona == self.persona_text && persona_version != self.persona_version)
-            || (settings.persona != self.persona_text && persona_version <= self.persona_version)
+            || (usage.persona == self.persona_text && persona_version != self.persona_version)
+            || (usage.persona != self.persona_text && persona_version <= self.persona_version)
         {
             return Err(AppError::rejection(
                 "stale_buddy_configuration",
@@ -327,7 +321,7 @@ impl ChatCore {
             )
             .not_executed());
         }
-        if !crate::buddy::valid_persona(&settings.persona) {
+        if !crate::buddy::valid_persona(&usage.persona) {
             return Err(AppError::rejection(
                 "invalid_persona",
                 "人设不能为空且最多 4096 字",
@@ -335,16 +329,10 @@ impl ChatCore {
             )
             .not_executed());
         }
-        let config = PresetConfig::new(
-            "我的模型",
-            "openai-compatible",
-            &settings.endpoint,
-            None,
-            &settings.model,
-            BTreeMap::new(),
-        )
-        .map_err(|error| AppError::from_gateway(error).not_executed())?;
-        let id = PresetId::new(preset_id)
+        let config = usage
+            .preset_config()
+            .map_err(|error| AppError::from_gateway(error).not_executed())?;
+        let id = PresetId::new(usage.preset_id.clone())
             .map_err(|error| AppError::from_gateway(error).not_executed())?;
         let mut registry =
             PresetRegistry::new(4).map_err(|error| AppError::from_gateway(error).not_executed())?;
