@@ -55,6 +55,7 @@ function component() {
   }
 
   const platform = {
+    createThemeStateReceiver: (handler) => ({ onEvent: handler, pull: async () => null, close() {} }),
     setHitMask: async (mask) => {
       maskCalls.push(mask);
     },
@@ -66,7 +67,6 @@ function component() {
       themeHandlers.push(handler);
       return () => {};
     },
-    pullThemeState: async () => null,
     requestFrame: async () => {
       throw new Error('requestFrame is not used by this probe');
     },

@@ -201,7 +201,7 @@ function makeSnapshot(revision, overrides = {}) {
     chatDraft: { revision: 1, discard: null, sessions: [] },
     activePreset: '', externalTransmissionAllowed: false,
     presets: [], memories: [], diagnostics: [], notice: null,
-    modelSettings: null, persistenceEnabled: true,
+    modelSettings: null, persistenceEnabled: true, connectionsRevision: 1, connections: [], chatUsage: null, connectionTest: null,
     activeBuddyId: 'buddy-a', buddiesRevision: 2,
     activeBuddyPersona: '伙伴 A 的合成人设',
     buddyCommit: null,

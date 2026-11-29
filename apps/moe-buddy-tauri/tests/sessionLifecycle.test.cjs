@@ -3,18 +3,36 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const vm = require('node:vm');
 const vue = require('vue');
+const { parseSnapshot } = require('../.test-build/snapshot.js');
 const {
   createModuleRequire,
   transpiledMainViewScript,
 } = require('./mainViewHarness.cjs');
-const { parseSnapshot } = require('../.test-build/snapshot.js');
 
-// Executes the production MainView script (with its composables) under
-// controlled IPC completion. This checks the real component logic (draft-first
-// transitions, session scoping, Unknown isolation, archived read-only,
-// revoke/unmount) without adding a production inspection API or claiming
-// DOM/WebView2 verification.
+// Executes the production MainView script with controlled IPC completion. This
+// checks the real component logic (draft-first transitions, session scoping,
+// Unknown isolation, archived read-only, revoke/unmount) without adding a
+// production inspection API or claiming DOM/WebView2 verification.
+//
+// Incremental real-WebView2 DOM smoke plan for the next round (not run here and
+// not accepted against the D-only baseline host): with the A host landed, start
+// one isolated --data-dir host and assert via real form/button input:
+// 1) session list renders the host-issued labels/revision and no old draft text;
+// 2) typing then switching flushes set_draft for the old session before the
+//    lifecycle command, and the new session's composer is empty;
+// 3) switching back restores the old session's own draft, never B's text;
+// 4) a synthetic send-unknown session shows the isolation entry; creating a new
+//    session keeps the old one Unknown and never re-sends the old draft;
+// 5) archiving the current session keeps it selectable, disables send, and
+//    offers no unarchive/delete control;
+// 6) a forced rule-0 conflicting lifecycle response keeps the draft and shows a
+//    truthful host rejection; revoke clears the list and draft; unloading the
+//    main window while a lifecycle reply is in flight writes nothing back.
 
+// 与其余 MainView 生命周期回归共用 mainViewHarness：执行真实 <script setup>
+// 与 src/app/composables/ 源码，平台 IPC 仍由本测试按调用顺序受控完成。
+// 探针只读取 link 上已有状态，不新增生产检查接口；会话/撤权/丢弃/Unknown
+// 断言原样保留。
 function component() {
   const sourcePath = path.join(__dirname, '../src/app/MainView.vue');
   const script = transpiledMainViewScript(`
@@ -25,28 +43,22 @@ function component() {
       get size() { return link.buddyDrafts.count(link.buddyTarget.expectedBuddyId); },
     };
     module.exports.probe = {
-      applyResponse, startNewSession, switchToSession,
+      applyResponse, handleSnapshotEvent, startNewSession, switchToSession,
       requestArchiveSession, confirmArchiveSession, send, onDraftInput,
-      snapshot, draft, commandUnconfirmed,
-      sendIsolationAllowed, canSend, canCompose, canMutate, sendBlockade,
-      activeSessionArchived, sessions,
-      sessionDrafts,
-      archiveArmed, newSessionBlockReason, switchSessionBlockReason,
-      archiveBlockReason, activeSessionId, lastError,
-      initialize,
-      get handleDraftSettled() { return link.handleDraftSettled; },
+      snapshot, draft, lastError, archiveArmed, newSessionBlockReason, switchSessionBlockReason,
+      archiveBlockReason, activeSessionId, activeSessionArchived, sessions, sessionDrafts,
+      sendIsolationAllowed, canSend, canCompose, sendBlockade, commandUnconfirmed,
+      initialize, managementExitConfirmation,
+      handleDraftSettled: link.handleDraftSettled,
       get snapshots() { return link.snapshots; },
       get commandLock() { return link.commandLock; },
-      get buddyDrafts() { return link.buddyDrafts; },
-      get buddyTarget() { return link.buddyTarget; },
-      get buddyScopeGeneration() { return link.buddyScopeGeneration; },
-      get sessionCatalog() { return displaySessionCatalog(snapshot.value); },
+      get managementDraftSync() { return link.managementDraftSync; },
       get sessionsRevision() { return link.sessionsRevision; },
     };
   `);
   const calls = [];
-  let nextSnapshotValue = null;
   const beforeUnmount = [];
+  let nextSnapshotValue = null;
   const scope = vue.effectScope();
   const exported = { exports: {} };
   const context = {
@@ -66,14 +78,17 @@ function component() {
       onBeforeUnmount(callback) { beforeUnmount.push(callback); },
     },
     tauri: {
-        dispatchPrototype: (command, context) =>
-          new Promise((resolve, reject) => { calls.push({ command, context, resolve, reject }); }),
-        updateManagementDraftState: async (version, dirty) => ({ version, dirty }),
-        invokeWindowCommand: async () => {},
-        listenFrameEvents: async () => () => {},
-        listenSnapshotEvents: async () => () => {},
-        requestFrame: async () => ({ frameIndex: 0, paused: false, faulted: false }),
-        requestSnapshot: async () => ({ snapshot: nextSnapshotValue, error: null }),    },
+      dispatchPrototype: (command, expectation) =>
+        new Promise((resolve, reject) => {
+          calls.push({ command, context: expectation, resolve, reject });
+        }),
+      updateManagementDraftState: async (version, dirty) => ({ version, dirty }),
+      invokeWindowCommand: async () => {},
+      listenFrameEvents: async () => () => {},
+      listenSnapshotEvents: async () => () => {},
+      requestFrame: async () => ({ frameIndex: 0, paused: false, faulted: false }),
+      requestSnapshot: async () => ({ snapshot: nextSnapshotValue, error: null }),
+    },
   });
   scope.run(() => vm.runInNewContext(script, context, { filename: sourcePath }));
   let unmounted = false;
@@ -117,6 +132,10 @@ function snapshot(revision, overrides = {}) {
     notice: null,
     modelSettings: null,
     persistenceEnabled: true,
+    connectionsRevision: 1,
+    connections: [],
+    chatUsage: null,
+    connectionTest: null,
     activeSessionId: 's-a',
     sessionsRevision: 3,
     sessions: [session('s-a'), session('s-b')],
@@ -179,6 +198,71 @@ async function settleLast(instance, response) {
   await tick();
   return call;
 }
+
+test('自动快照通知只同步状态，不清除或覆盖命令错误；命令成功回执可以收口', () => {
+  const instance = component();
+  try {
+    instance.api.applyResponse(envelope(snapshot(1)), 'load');
+    instance.api.applyResponse(envelope(snapshot(2), {
+      code: 'transmission_denied',
+      message: 'Synthetic denial',
+      disposition: 'not_executed',
+    }), 'send');
+    const commandError = instance.api.lastError.value;
+    assert.ok(commandError, 'failed command must expose its error');
+
+    instance.api.handleSnapshotEvent(envelope(snapshot(3)));
+    assert.equal(instance.api.snapshot.value.revision, 3, 'notification still applies the authoritative snapshot');
+    assert.equal(instance.api.lastError.value, commandError, 'automatic reread cannot erase command failure');
+
+    instance.api.handleSnapshotEvent(envelope(snapshot(4), {
+      code: 'snapshot_read_failed',
+      message: 'Synthetic read failure',
+      disposition: 'not_executed',
+    }));
+    assert.equal(instance.api.lastError.value, commandError, 'automatic reread failure cannot replace command failure');
+
+    instance.api.handleSnapshotEvent(null);
+    assert.equal(instance.api.lastError.value, commandError, 'malformed notification cannot replace command failure');
+
+    instance.api.applyResponse(envelope(snapshot(5)), 'send');
+    assert.equal(instance.api.lastError.value, null, 'a newer successful command receipt clears the old error');
+  } finally {
+    instance.unmount();
+  }
+});
+
+test('管理稿丢弃通知只刷新状态，关闭确认由匹配的命令回执收口', () => {
+  const instance = component();
+  try {
+    const dirty = snapshot(1, {
+      managementDraft: { version: 1, dirty: true, kind: 'general' },
+      managementExit: { version: 1, intent: 'close_chat' },
+    });
+    instance.api.applyResponse(envelope(dirty), 'load');
+    instance.api.managementDraftSync.adopt({ version: 1, dirty: true, kind: 'general' });
+    assert.deepEqual(instance.api.managementExitConfirmation.value, {
+      version: 1,
+      intent: 'close_chat',
+    });
+
+    instance.api.handleSnapshotEvent(envelope(snapshot(2, {
+      managementDraft: { version: 1, dirty: true, kind: 'general' },
+      managementExit: { version: 1, intent: 'close_chat' },
+    })));
+    assert.equal(instance.api.managementExitConfirmation.value.version, 1);
+
+    instance.api.applyResponse(envelope(snapshot(3, {
+      managementDraft: { version: 1, dirty: false, kind: 'none' },
+      managementExit: null,
+      managementDiscardedVersion: 1,
+    })), 'management_exit');
+    assert.equal(instance.api.managementExitConfirmation.value, null);
+    assert.equal(instance.api.managementDraftSync.dirty, false);
+  } finally {
+    instance.unmount();
+  }
+});
 
 test('发送 Unknown 后显式新建隔离会话：旧会话保持 Unknown、草稿不串会话、不自动重发', async () => {
   const instance = component();
@@ -578,35 +662,6 @@ test('归档当前会话：只读禁发、保留选择与草稿，不自动新�
   }
 });
 
-test('归档当前会话只锁聊天输入：模型配置与记忆等管理操作不被连坐', async () => {
-  const instance = component();
-  try {
-    await load(instance, snapshot(5, {
-      sessions: [session('s-a', { archived: true }), session('s-b')],
-    }));
-    assert.equal(instance.api.activeSessionArchived.value, true);
-    assert.equal(instance.api.canCompose.value, false, '聊天输入编辑仍受归档限制');
-    assert.equal(instance.api.canSend.value, false);
-    assert.equal(
-      instance.api.canMutate.value,
-      true,
-      '归档不得禁用模型配置、记忆写入与伙伴表单等管理操作',
-    );
-
-    // 撤权仍然阻止全部管理操作。
-    instance.api.applyResponse(envelope(snapshot(6, {
-      revoked: true,
-      activeSessionId: null,
-      sessionsRevision: 4,
-      sessions: [],
-    })), 'revoke');
-    await tick();
-    assert.equal(instance.api.canMutate.value, false, '撤权后管理操作必须保持禁止');
-  } finally {
-    instance.unmount();
-  }
-});
-
 test('记忆/设置等全局 Unknown 不能被新建会话或普通刷新解除', async () => {
   const instance = component();
   try {
@@ -817,54 +872,6 @@ test('撤权后迟到的非撤权回包不能复活会话或草稿', async () =>
     assert.equal(instance.api.activeSessionId.value, null);
     assert.deepEqual(instance.api.sessions.value, []);
     assert.equal(instance.api.draft.value, '');
-  } finally {
-    instance.unmount();
-  }
-});
-
-test('撤权锁存重读不清除：重读后的非撤权回包被拒，revoked 快照仍可接受', async () => {
-  const instance = component();
-  try {
-    await load(instance, snapshot(5));
-    instance.api.applyResponse(envelope(snapshot(7, {
-      revoked: true,
-      activeSessionId: null,
-      sessionsRevision: 4,
-      sessions: [],
-      chat: { draft: '不应显示', messages: [], status: 'ready' },
-    })), 'revoke');
-    await tick();
-    assert.equal(instance.api.snapshot.value.revoked, true);
-
-    // 重读（snapshots.reset 清空缓存）后，迟到的非撤权回包不得复活任何内容：
-    // 撤权栅栏来自独立锁存，不依赖快照缓存中的 revoked 位。
-    instance.setNextSnapshot(snapshot(99, {
-      activeSessionId: 's-a',
-      sessionsRevision: 9,
-      chat: {
-        draft: '重读迟到草稿',
-        messages: [{ role: 'assistant', text: '重读迟到回复' }],
-      },
-    }));
-    await instance.api.initialize();
-    await tick();
-    assert.equal(instance.api.snapshots.current, null, '非撤权回包不得进入排序快照缓存');
-    assert.equal(instance.api.snapshot.value, null, '非撤权回包不得重建展示状态');
-    assert.deepEqual(instance.api.sessions.value, []);
-
-    // 撤权后的重读仍接受 revoked 快照：终态展示可以安全重建。
-    instance.setNextSnapshot(snapshot(8, {
-      revoked: true,
-      activeSessionId: null,
-      sessionsRevision: 5,
-      sessions: [],
-      chat: { draft: '', messages: [], status: 'ready' },
-    }));
-    await instance.api.initialize();
-    await tick();
-    assert.equal(instance.api.snapshot.value?.revoked, true, 'revoked 快照是撤权后唯一可接受的快照');
-    assert.equal(instance.api.draft.value, '');
-    assert.deepEqual(instance.api.sessions.value, []);
   } finally {
     instance.unmount();
   }

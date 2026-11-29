@@ -70,6 +70,8 @@ import { useCommandLock } from './composables/useCommandLock';
 import { useDrafts } from './composables/useDrafts';
 import { useBuddyRegistry } from './composables/useBuddyRegistry';
 import { useModelConfig } from './composables/useModelConfig';
+import { useConnections } from './composables/useConnections';
+import { useChatUsage } from './composables/useChatUsage';
 import { useMemoryPanel } from './composables/useMemoryPanel';
 import { useNavigation } from './composables/useNavigation';
 import { useSessionChat } from './composables/useSessionChat';
@@ -134,6 +136,8 @@ useCommandLock(link);
 useDrafts(link);
 useBuddyRegistry(link);
 useModelConfig(link);
+useConnections(link);
+useChatUsage(link);
 useMemoryPanel(link);
 useNavigation(link);
 useSessionChat(link);
@@ -169,10 +173,34 @@ const {
   modelSettings,
   presets,
   activePreset,
-  presetCatalog,
   modelChangeHint,
   modelApplyNotice,
   modelPanelDirty,
+  connectionForm,
+  connectionEditorOpen,
+  connectionError,
+  connectionDeleteArm,
+  connections,
+  connectionTest,
+  connectionTestPending,
+  hasConnectionDraft,
+  usageForm,
+  usageEditorMode,
+  usageNotice,
+  usageError,
+  usagePasteOpen,
+  usagePasteText,
+  usagePasteError,
+  usageCopyOpen,
+  usageCopyText,
+  usageCopyState,
+  usageBound,
+  usagePanelDirty,
+  boundUsageSummary,
+  usageConnection,
+  usageFormTest,
+  usagePreviousTest,
+  boundUsageTest,
   memoryQuery,
   rememberDraft,
   memoryDraft,
@@ -252,9 +280,33 @@ const {
   adoptBuddyScope,
   consumeCommittedBuddyAction,
   consumeCommittedModelApply,
-  observePresetBindings,
-  clearPresetBindings,
   syncModelForm,
+  discardConnectionDrafts,
+  openConnectionCreate,
+  openConnectionEdit,
+  cancelConnectionEdit,
+  saveConnection,
+  requestDeleteConnection,
+  cancelDeleteConnection,
+  confirmDeleteConnection,
+  testSavedConnection,
+  resetUsageDrafts,
+  resetUsageForm,
+  setUsageEditorMode,
+  selectUsageConnection,
+  reselectUsageConnection,
+  onUsageModelInput,
+  toggleUsageTransmission,
+  noteUsageInteraction,
+  applyChatUsage,
+  openUsagePaste,
+  cancelUsagePaste,
+  loadUsagePaste,
+  openUsageCopy,
+  cancelUsageCopy,
+  copyUsageText,
+  testUsageForm,
+  testBoundUsage,
   managementDraftSignal,
   managementDraftIntent,
   recordManagementSignalBaseline,
@@ -610,6 +662,9 @@ function discardPanelDrafts(): void {
   modelForm.apiKeyInput = cleared.apiKeyInput;
   modelForm.clearApiKey = cleared.clearApiKey;
   Object.assign(modelForm, modelFormFromSettings(modelSettings.value, activeBuddyPersona.value));
+  // 连接编辑器的密码框与用途草稿同属面板：一并丢弃，不把 Key 输入或用途带到别处。
+  discardConnectionDrafts();
+  resetUsageDrafts();
   memoryEdit.value = cleared.memoryEdit;
   memoryDraft.value = '';
   rememberDraft.value = cleared.rememberDraft;
@@ -632,7 +687,6 @@ function resetSensitiveForRevoke(): void {
   panelNotice.value = null;
   resetPanelMemoryState();
   discardPanelDrafts();
-  clearPresetBindings();
   syncModelForm(true);
   // 撤权后伙伴注册表、全部伙伴的会话草稿与丢弃水位都不得继续留在客户端缓存。
   link.buddyDrafts.clear();
@@ -675,6 +729,8 @@ function applyResponse(
   operation: Parameters<typeof link.applyResponse>[1],
   capturedSessionId: string | null = null,
   capturedBuddyId: string = link.buddyTarget.expectedBuddyId,
+  // 自动通知只同步状态；显式重读与命令回执才拥有错误收口权。
+  source: 'command' | 'refresh' | 'notification' = 'command',
 ): SnapshotUpdate {
   if (link.disposed) return { kind: 'none' };
   // 撤权是单调的：已撤权的展示不能被迟到、未撤权的业务回包复活。
@@ -722,14 +778,15 @@ function applyResponse(
       sessionCatalogOf(snapshot.value)?.activeSessionId ?? null,
     );
     consumeCommittedModelApply(snapshot.value);
-    // 预设目录只读展示其他伙伴绑定：只记录宿主返回的活动伙伴绑定。
-    observePresetBindings(snapshot.value);
     if (isSideEffectOperation(operation) && link.unconfirmedOperation === operation) {
       link.commandLock.confirmScoped(operation, capturedBuddyId, capturedSessionId);
       link.unconfirmedOperation = null;
     }
     syncCommandUnconfirmed();
-    if (update.snapshot !== null) clearErrorIfCurrent(update.snapshot.revision);
+    // 通知只推进状态：旧命令错误保持原样，等命令回执或显式重读收口。
+    if (source !== 'notification' && update.snapshot !== null) {
+      clearErrorIfCurrent(update.snapshot.revision);
+    }
     if (connectionState.value !== 'ready') {
       connectionState.value = 'ready';
       fatalMessage.value = '';
@@ -761,7 +818,6 @@ function applyResponse(
     sessionCatalogOf(snapshot.value)?.activeSessionId ?? null,
   );
   consumeCommittedModelApply(snapshot.value);
-  observePresetBindings(snapshot.value);
   consumeChatDraftDiscard(snapshot.value);
   adoptSessionScope();
   // 明确未执行的失败不能成为之后某次成功回包清除更早 Unknown 的凭据。
@@ -783,10 +839,13 @@ function applyResponse(
   } else {
     syncCommandUnconfirmed();
   }
-  setError(
-    describeHostFailure(operation, update.error),
-    update.snapshot === null ? null : update.snapshot.revision,
-  );
+  // 自动通知的重读失败不覆盖用户尚需看到的命令错误。
+  if (source !== 'notification') {
+    setError(
+      describeHostFailure(operation, update.error),
+      update.snapshot === null ? null : update.snapshot.revision,
+    );
+  }
   reconcileDraft();
   if (snapshot.value?.revoked === true) {
     resetSensitiveForRevoke();
@@ -820,7 +879,6 @@ async function initialize(): Promise<void> {
 
     link.snapshots.reset();
     resetForReload();
-    clearPresetBindings();
     revokeArmed.value = false;
     archiveArmed.value = false;
     receivedSuccessfulSnapshot = false;
@@ -898,7 +956,7 @@ async function initialize(): Promise<void> {
 
     const response = await requestSnapshot();
     if (link.disposed) return;
-    applyResponse(response, 'load');
+    applyResponse(response, 'load', null, link.buddyTarget.expectedBuddyId, 'refresh');
     if (response.error !== null) {
       link.commandLock.finishRefresh(false, false);
       syncCommandUnconfirmed();
@@ -1252,12 +1310,16 @@ onBeforeUnmount(() => {
           :new-session-block-reason="newSessionBlockReason"
           :session-catalog-available="sessionCatalogAvailable"
           :buddy-name="activeBuddy?.label ?? null"
+          :bound-usage="boundUsageSummary"
+          :bound-usage-test="boundUsageTest"
+          :connection-test-pending="connectionTestPending"
           @navigate="requestPage"
           @send="send"
           @draft-input="onDraftInput"
           @composer-keydown="handleKeydown"
           @composition-start="onCompositionStart"
           @composition-end="onCompositionEnd"
+          @test-connection="testBoundUsage"
         />
 
         <AppearancePage
@@ -1332,6 +1394,18 @@ onBeforeUnmount(() => {
           :model-form="modelForm"
           :model-panel-dirty="modelPanelDirty"
           :can-mutate="canMutate"
+          :connections="connections"
+          :usage-form="usageForm"
+          :usage-editor-mode="usageEditorMode"
+          :usage-bound="usageBound"
+          :usage-panel-dirty="usagePanelDirty"
+          :can-copy-usage="usageBound"
+          :usage-connection="usageConnection"
+          :usage-form-test="usageFormTest"
+          :usage-previous-test="usagePreviousTest"
+          :connection-test-pending="connectionTestPending"
+          :usage-notice="usageNotice"
+          :usage-error="usageError"
           @navigate="requestPage"
           @select-preset="selectPreset"
           @apply-model-settings="applyModelSettings"
@@ -1339,6 +1413,17 @@ onBeforeUnmount(() => {
           @transmission-change="onTransmissionChange"
           @note-model-interaction="noteModelInteraction"
           @reset-model-form="resetModelForm"
+          @set-usage-mode="setUsageEditorMode"
+          @select-usage-connection="selectUsageConnection"
+          @reselect-usage-connection="reselectUsageConnection"
+          @usage-model-input="onUsageModelInput"
+          @usage-interaction="noteUsageInteraction"
+          @toggle-usage-transmission="toggleUsageTransmission"
+          @apply-usage="applyChatUsage"
+          @reset-usage="resetUsageForm"
+          @open-usage-paste="openUsagePaste"
+          @open-usage-copy="openUsageCopy"
+          @test-usage="testUsageForm"
         />
 
         <ProfilePage
@@ -1384,8 +1469,26 @@ onBeforeUnmount(() => {
           :panel-notice="panelNotice"
           :external-transmission-allowed="externalTransmissionAllowed"
           :persistence-enabled="persistenceEnabled"
-          :preset-catalog="presetCatalog"
+          :connections="connections"
+          :connection-editor-open="connectionEditorOpen"
+          :connection-form="connectionForm"
+          :connection-error="connectionError"
+          :connection-delete-arm="connectionDeleteArm"
+          :connection-test="connectionTest"
+          :has-draft="hasConnectionDraft"
+          :can-mutate="canMutate"
+          :has-active-buddy-context="hasActiveBuddyContext"
+          :connection-test-pending="connectionTestPending"
           @navigate="requestPage"
+          @note-interaction="noteModelInteraction"
+          @open-create="openConnectionCreate"
+          @open-edit="openConnectionEdit"
+          @cancel-edit="cancelConnectionEdit"
+          @save="saveConnection"
+          @request-delete="requestDeleteConnection"
+          @cancel-delete="cancelDeleteConnection"
+          @confirm-delete="confirmDeleteConnection"
+          @test="testSavedConnection"
         />
 
         <SettingsGeneralPage
@@ -1515,6 +1618,75 @@ onBeforeUnmount(() => {
               @click="confirmMemoryEditSwitch"
             >
               放弃并切换
+            </BaseButton>
+          </template>
+        </BaseDialog>
+
+        <!-- 用途复制粘贴：文本只含连接标识、模型与参数；Key 永远不在其中。 -->
+        <BaseDialog
+          v-if="usagePasteOpen"
+          labelledby="usage-paste-title"
+          describedby="usage-paste-body"
+        >
+          <h2 id="usage-paste-title">粘贴用途</h2>
+          <div id="usage-paste-body" class="usage-transfer-body">
+            <p class="panel-note">
+              把从其他伙伴复制的用途文本粘到下面。只会载入连接、模型与参数；人设与发送许可保持这位伙伴自己的设置，文本里夹带 Key、人设或许可会被整体拒绝。
+            </p>
+            <BaseField label="用途文本">
+              <textarea
+                v-model="usagePasteText"
+                class="input code"
+                rows="6"
+                spellcheck="false"
+                data-testid="usage-paste-text"
+                :disabled="!canMutate"
+              ></textarea>
+            </BaseField>
+            <p v-if="usagePasteError" class="chat-failure" role="alert">{{ usagePasteError }}</p>
+          </div>
+          <template #actions>
+            <BaseButton variant="quiet" @click="cancelUsagePaste">取消</BaseButton>
+            <BaseButton
+              variant="primary"
+              data-testid="usage-paste-load"
+              :disabled="!canMutate || usagePasteText.trim().length === 0"
+              @click="loadUsagePaste"
+            >
+              载入用途
+            </BaseButton>
+          </template>
+        </BaseDialog>
+
+        <BaseDialog
+          v-if="usageCopyOpen"
+          labelledby="usage-copy-title"
+          describedby="usage-copy-body"
+        >
+          <h2 id="usage-copy-title">复制当前用途</h2>
+          <div id="usage-copy-body" class="usage-transfer-body">
+            <p class="panel-note">
+              这段文本只包含连接标识、模型与参数，可以贴给另一位伙伴。API Key 不在其中，仍由这条连接在本次进程提供。
+            </p>
+            <textarea
+              class="input code"
+              rows="6"
+              readonly
+              spellcheck="false"
+              data-testid="usage-copy-text"
+              :value="usageCopyText"
+            ></textarea>
+            <p v-if="usageCopyState === 'copied'" class="panel-message" role="status">
+              已复制到剪贴板。
+            </p>
+            <p v-else-if="usageCopyState === 'manual'" class="panel-message" role="status">
+              系统剪贴板不可用；请选中上方文本手动复制。
+            </p>
+          </div>
+          <template #actions>
+            <BaseButton variant="quiet" @click="cancelUsageCopy">关闭</BaseButton>
+            <BaseButton variant="primary" data-testid="usage-copy-button" @click="copyUsageText">
+              复制
             </BaseButton>
           </template>
         </BaseDialog>

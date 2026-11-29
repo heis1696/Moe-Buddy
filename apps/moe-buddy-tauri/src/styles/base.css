@@ -81,7 +81,8 @@ textarea:focus-visible,
   outline-offset: 2px;
 }
 
-html[data-window='main'] {
+html[data-window='main'],
+html[data-window='workbench'] {
   background: var(--paper);
 }
 

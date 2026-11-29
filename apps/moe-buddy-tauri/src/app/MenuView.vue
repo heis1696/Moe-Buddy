@@ -7,12 +7,12 @@ import { releaseListeners, type Unlisten } from '../core/listeners';
 import { themeEventCssVars } from '../core/theme';
 import {
   dispatchMaterialCommand,
+  createThemeStateReceiver,
   invokeWindowCommand,
   listenMaterialEvents,
   listenMenuOpenEvents,
-  listenMenuSnapshotEvents,
+  listenMenuSnapshotInvalidations,
   listenThemeEvents,
-  pullThemeState,
   requestMaterialState,
   requestRawSnapshot,
 } from '../platform/tauri';
@@ -31,16 +31,21 @@ const material = ref<MaterialState | null>(null);
 const statusHint = ref<string | null>(null);
 /** 跨窗主题事件映射到本窗 `.themed` 容器的内联变量；复位值为空对象。 */
 const themeVars = ref<Record<string, string>>({});
+const themeReceiver = createThemeStateReceiver((payload) => {
+  if (payload !== null) themeVars.value = themeEventCssVars(payload);
+});
 /** 已展开的子菜单栈；级联只朝打开时确定的方向展开。 */
 const expandedStack = ref<MenuTreeNode[]>([]);
 let disposed = false;
 let unlisteners: Unlisten[] = [];
 /** 刷新序号：只允许最新一次请求的回包落到视图。 */
 let stateSeq = 0;
+let refreshAgain = false;
+let refreshLoop: Promise<void> | null = null;
 /** 撤权代际：收到撤权事件或回包即递增，旧代际的在途回包一律丢弃。 */
 let revokeGeneration = 0;
-/** 最新已接受的快照修订：查询回包与事件共用同一排序，旧修订一律丢弃。 */
-let latestRevision = -1;
+/** 最新已接受的跨伙伴呈现修订：查询回包与事件共用同一排序。 */
+let latestPresentationRevision = -1;
 
 const tree = computed(() => buildMenuTree(view.value, material.value));
 const levels = computed<MenuTreeNode[][]>(() => [
@@ -276,20 +281,36 @@ function onCanvasPointerdown(event: PointerEvent): void {
 
 async function refreshState(): Promise<void> {
   stateSeq += 1;
-  const seq = stateSeq;
+  refreshAgain = true;
+  if (refreshLoop !== null) return refreshLoop;
+  const loop = (async () => {
+    while (refreshAgain && !disposed) {
+      refreshAgain = false;
+      await refreshStateOnce(stateSeq);
+    }
+  })();
+  refreshLoop = loop;
+  try {
+    await loop;
+  } finally {
+    if (refreshLoop === loop) refreshLoop = null;
+  }
+}
+
+async function refreshStateOnce(seq: number): Promise<void> {
   const generation = revokeGeneration;
-  const revisionAtRequest = latestRevision;
+  const revisionAtRequest = latestPresentationRevision;
   try {
     const payload = await requestRawSnapshot();
     // 序号不是最新或期间已撤权：整条丢弃，不回填伙伴名与菜单项。
     if (disposed || seq !== stateSeq || generation !== revokeGeneration) return;
     const snapshot = parseFloatEnvelope(payload, parseMenuSnapshot);
-    // 回包与事件统一走 applyMenuSnapshot：撤权锁存与修订排序都在同一入口判定。
+    // 回包与事件统一走 applyMenuSnapshot：撤权锁存与呈现排序都在同一入口判定。
     if (snapshot === null) {
       // 解析失败按旧行为清空视图，但不得抹掉期间已落地的新事件。
-      if (latestRevision === revisionAtRequest) view.value = null;
+      if (latestPresentationRevision === revisionAtRequest) view.value = null;
     } else {
-      // 回包只接收严格更新的修订：同修订的展示态由事件负责。
+      // 回包只接收严格更新的呈现修订。
       applyMenuSnapshot(snapshot, true);
     }
   } catch {
@@ -298,7 +319,7 @@ async function refreshState(): Promise<void> {
       !disposed &&
       seq === stateSeq &&
       generation === revokeGeneration &&
-      latestRevision === revisionAtRequest
+      latestPresentationRevision === revisionAtRequest
     ) {
       view.value = null;
     }
@@ -333,13 +354,13 @@ function enterMenuRevocation(): void {
 
 /**
  * 快照统一入口：事件与刷新回包都经此落地，撤权锁存一律在这里判定。
- * `fromRefresh` 为 true 时只接收严格更新的修订，避免迟到的同修订回包回退展示态。
+ * 事件和查询共用跨伙伴呈现修订，允许业务修订相同或回退。
  */
-function applyMenuSnapshot(snapshot: MenuSnapshot | null, fromRefresh = false): void {
+function applyMenuSnapshot(snapshot: MenuSnapshot | null, _fromRefresh = false): void {
   if (snapshot === null) return;
   // 撤权是单调锁存：撤权快照无论修订高低都落地，并递增代际让在途回包失效。
   if (snapshot.revoked) {
-    latestRevision = Math.max(latestRevision, snapshot.revision);
+    latestPresentationRevision = Math.max(latestPresentationRevision, snapshot.presentationRevision);
     view.value = snapshot;
     enterMenuRevocation();
     return;
@@ -347,8 +368,8 @@ function applyMenuSnapshot(snapshot: MenuSnapshot | null, fromRefresh = false): 
   // 撤权之后任何非撤权事件或回包都不能复活伙伴名或素材。
   if (revokeGeneration > 0) return;
   // 修订单调：迟到的旧回包不得覆盖较新的事件。
-  if (fromRefresh ? snapshot.revision <= latestRevision : snapshot.revision < latestRevision) return;
-  latestRevision = snapshot.revision;
+  if (snapshot.presentationRevision <= latestPresentationRevision) return;
+  latestPresentationRevision = snapshot.presentationRevision;
   view.value = snapshot;
 }
 
@@ -391,7 +412,7 @@ onMounted(async () => {
     return;
   }
   unlisteners.push(unlistenOpen);
-  const unlistenSnapshot = await listenMenuSnapshotEvents(applyMenuSnapshot);
+  const unlistenSnapshot = await listenMenuSnapshotInvalidations(() => void refreshState());
   if (disposed) {
     await releaseListeners([unlistenSnapshot]);
     return;
@@ -403,22 +424,20 @@ onMounted(async () => {
     return;
   }
   unlisteners.push(unlistenMaterial);
-  const unlistenTheme = await listenThemeEvents((payload) => {
-    // 非法负载保持上一份主题；复位值回到令牌基准。
-    if (payload !== null) themeVars.value = themeEventCssVars(payload);
-  });
+  const unlistenTheme = await listenThemeEvents(themeReceiver.onEvent);
   if (disposed) {
     await releaseListeners([unlistenTheme]);
     return;
   }
   unlisteners.push(unlistenTheme);
   // 装载晚于主窗首份上报时补拉宿主缓存的当前主题，消除订阅竞态。
-  if (!disposed) await pullThemeState();
+  if (!disposed) await themeReceiver.pull();
   await refreshState();
 });
 
 onBeforeUnmount(async () => {
   disposed = true;
+  themeReceiver.close();
   const attached = unlisteners;
   unlisteners = [];
   const outcome = await releaseListeners(attached);

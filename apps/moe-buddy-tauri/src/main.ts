@@ -4,6 +4,7 @@ import NoticeView from './app/NoticeView.vue';
 import PetView from './app/PetView.vue';
 import BubbleView from './app/BubbleView.vue';
 import MenuView from './app/MenuView.vue';
+import WorkbenchShellView from './app/WorkbenchShellView.vue';
 import { currentWindowLabel, runningInTauri, startThemeBroadcast } from './platform/tauri';
 import { resolveWindowPage } from './core/windowLabel';
 import './styles/tokens.css';
@@ -53,6 +54,14 @@ function mountApp(): void {
     document.documentElement.dataset.window = 'menu';
     document.title = 'Moe Buddy · 菜单';
     createApp(MenuView).mount(root);
+    return;
+  }
+
+  if (page === 'workbench') {
+    // 外壳默认素材画布（常驻 iframe），动画页保留既有编辑器与全部保护。
+    document.documentElement.dataset.window = 'workbench';
+    document.title = 'Moe Buddy - Animation Studio';
+    createApp(WorkbenchShellView).mount(root);
     return;
   }
 

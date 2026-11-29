@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "workbench",
+  "description": "Workbench-local state events only",
+  "windows": ["workbench"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

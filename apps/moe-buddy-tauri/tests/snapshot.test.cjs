@@ -52,6 +52,10 @@ function makeSnapshot(revision, overrides = {}) {
     notice: null,
     modelSettings: null,
     persistenceEnabled: true,
+    connectionsRevision: 1,
+    connections: [],
+    chatUsage: null,
+    connectionTest: null,
     activeSessionId: 'session-a',
     sessionsRevision: 3,
     sessions: [
@@ -253,12 +257,15 @@ test('buddyCommit 是必填无正文回执：严格字段、动作、ID、修订
     'toRevision',
     'managementVersion',
   ]);
+  // C1 追加两种档案回执：用途绑定，以及因连接编辑而推进引用伙伴版本的提交。
   assert.deepEqual(IPC_CONTRACT.buddyCommitKinds, [
     'create_buddy',
     'switch_buddy',
     'rename_buddy',
     'configure_model',
     'select_preset',
+    'bind_chat_usage',
+    'update_connection',
   ]);
 });
 
@@ -453,6 +460,10 @@ test('新增快照字段严格解析；模型配置不得夹带 apiKey', () => {
       hasApiKey: true,
     },
     persistenceEnabled: false,
+    connectionsRevision: 1,
+    connections: [],
+    chatUsage: null,
+    connectionTest: null,
   });
   assert.deepEqual(parseSnapshot(full), full);
 
@@ -542,6 +553,10 @@ test('撤权后模型配置、预设、记忆与诊断投影全部清空', () =>
       hasApiKey: true,
     },
     persistenceEnabled: true,
+    connectionsRevision: 1,
+    connections: [],
+    chatUsage: null,
+    connectionTest: null,
   });
   assert.equal(displayModelSettings(revoked), null);
   assert.deepEqual(displayPresets(revoked), []);

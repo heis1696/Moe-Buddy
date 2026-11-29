@@ -1,11 +1,17 @@
 <script setup lang="ts">
-// 聊天页：消息流与固定输入区。只做呈现与事件转发；
+// 聊天页：消息流、当前连接状态与固定输入区。只做呈现与事件转发；
 // 草稿同步、发送、会话生命周期与关闭确认编排留在 MainView；
 // 会话列表与伙伴状态归上下文侧栏，关闭聊天归顶栏窗口按钮。
+// 连接测试由用户显式触发，结果单独显示在输入区上方，不进入消息流。
 import { nextTick, ref } from 'vue';
-import type { ChatMessage } from '../../core/types';
+import {
+  connectionTestLabel,
+  connectionTestSubject,
+} from '../../core/projection';
+import type { ChatMessage, ConnectionTestView } from '../../core/types';
 import type { PageId } from './registry';
 import BaseButton from '../base/BaseButton.vue';
+import BasePill from '../base/BasePill.vue';
 import EmptyState from '../base/EmptyState.vue';
 
 defineProps<{
@@ -24,6 +30,12 @@ defineProps<{
   sessionCatalogAvailable: boolean;
   /** 当前伙伴显示名；空态「和{名字}聊聊吧」使用。 */
   buddyName: string | null;
+  /** 当前伙伴已绑定的连接、模型与参数；未绑定连接时为 null。 */
+  boundUsage: { connectionName: string; model: string; parametersText: string } | null;
+  /** 这份已保存用途的最近一次连接测试结论；没有或不对应时为 null。 */
+  boundUsageTest: ConnectionTestView | null;
+  /** 同一进程只有一个在途连接测试。 */
+  connectionTestPending: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -33,6 +45,7 @@ const emit = defineEmits<{
   composerKeydown: [event: KeyboardEvent];
   compositionStart: [];
   compositionEnd: [event: CompositionEvent];
+  testConnection: [];
 }>();
 
 /** 聊天草稿经 v-model 桥接回 MainView；IME 组字语义由原生 v-model 指令与输入处理共同保持。 */
@@ -130,6 +143,50 @@ defineExpose({ scrollToBottom, focusComposer });
             <div class="bubble"><p class="text">{{ message.text }}</p></div>
           </div>
         </article>
+      </div>
+
+      <!-- 连接状态与测试结论独立于消息流：测试不会生成伙伴回复，也不进入聊天历史。 -->
+      <section
+        v-if="boundUsage !== null"
+        class="usage-strip"
+        aria-label="当前连接"
+        data-testid="chat-usage"
+      >
+        <div class="usage-strip-text">
+          <span class="usage-strip-title">当前连接</span>
+          <span data-testid="chat-usage-summary">
+            {{ boundUsage.connectionName }} · {{ boundUsage.model }}
+          </span>
+          <span v-if="boundUsage.parametersText.length > 0" class="panel-note">
+            {{ boundUsage.parametersText }}
+          </span>
+        </div>
+        <BaseButton
+          variant="quiet"
+          :disabled="connectionTestPending || commandUnconfirmed"
+          title="只向当前连接发送模型、参数和一条固定的短消息，不带人设、记忆或聊天记录"
+          data-testid="chat-test-connection"
+          @click="$emit('testConnection')"
+        >
+          {{ connectionTestPending ? '测试中…' : '测试连接' }}
+        </BaseButton>
+      </section>
+      <div
+        v-if="boundUsageTest !== null"
+        class="connection-test"
+        :data-status="boundUsageTest.status"
+        role="status"
+        data-testid="chat-connection-test"
+      >
+        <BasePill tone="neutral">
+          连接测试 · {{ connectionTestLabel(boundUsageTest.status) }}
+        </BasePill>
+        <span class="connection-test-text">
+          {{ connectionTestSubject(boundUsageTest) }}：{{ boundUsageTest.message }}
+        </span>
+        <span v-if="boundUsageTest.httpStatus !== null" class="panel-note">
+          HTTP {{ boundUsageTest.httpStatus }} · {{ boundUsageTest.elapsedMs }} ms
+        </span>
       </div>
 
       <p v-if="activeSessionArchived" class="archived-banner" role="status">

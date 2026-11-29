@@ -36,6 +36,10 @@ function snapshot(revision, modelSettings, overrides = {}) {
     notice: null,
     modelSettings,
     persistenceEnabled: true,
+    connectionsRevision: 1,
+    connections: [],
+    chatUsage: null,
+    connectionTest: null,
     ...overrides,
   };
 }

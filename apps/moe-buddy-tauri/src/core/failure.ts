@@ -31,12 +31,22 @@ export type Operation =
   | 'panel'
   | 'model'
   | 'preset'
+  /** 应用级连接的新建、编辑与删除：写入连接目录，属于副作用操作。 */
+  | 'connection'
+  /** 把当前伙伴的聊天用途绑定到连接。 */
+  | 'usage'
+  /**
+   * 用户显式触发的连接测试。探测不改变任何业务状态，回包丢失或失败都只提示，
+   * 不进入未知锁。
+   */
+  | 'connection_test'
   | 'remember'
   | 'memory_search'
   | 'memory_update'
   | 'memory_delete'
   | 'memory_refresh'
-  | 'diagnostics_refresh';
+  | 'diagnostics_refresh'
+  | 'workbench';
 
 const OPERATION_LABELS: Readonly<Record<Operation, string>> = {
   load: '读取聊天状态',
@@ -58,12 +68,16 @@ const OPERATION_LABELS: Readonly<Record<Operation, string>> = {
   panel: '切换管理面板',
   model: '应用模型配置',
   preset: '切换聊天预设',
+  connection: '连接目录操作',
+  usage: '绑定聊天用途',
+  connection_test: '连接测试',
   remember: '保存记忆',
   memory_search: '检索记忆',
   memory_update: '保存记忆修改',
   memory_delete: '删除记忆',
   memory_refresh: '刷新记忆',
   diagnostics_refresh: '刷新诊断',
+  workbench: '打开创作工作台',
 };
 
 /** 有副作用的操作：结果不明确时只提示确认状态，不笼统引导再次发送。 */
@@ -81,6 +95,8 @@ const SIDE_EFFECT_OPERATIONS: ReadonlySet<Operation> = new Set([
   'revoke',
   'model',
   'preset',
+  'connection',
+  'usage',
   'remember',
   'memory_update',
   'memory_delete',

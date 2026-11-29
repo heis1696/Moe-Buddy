@@ -147,10 +147,11 @@ export function useSnapshot(link: MainViewLink): void {
   function handleSnapshotEvent(response: SnapshotResponse | null): void {
     if (link.disposed) return;
     if (response === null) {
-      setError('收到无法识别的桌面状态，已忽略。', null);
+      // 自动通知的读取失败同样不能覆盖用户尚需看到的命令错误。
+      if (lastError.value === null) setError('收到无法识别的桌面状态，已忽略。', null);
       return;
     }
-    link.applyResponse(response, 'load');
+    link.applyResponse(response, 'load', null, link.buddyTarget.expectedBuddyId, 'notification');
   }
 
   async function detachListeners(): Promise<PrototypeError | null> {

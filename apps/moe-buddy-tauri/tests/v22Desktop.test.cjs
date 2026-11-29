@@ -72,6 +72,7 @@ function petComponent() {
       }
       if (name === '../platform/tauri') {
         return {
+          createThemeStateReceiver: (handler) => ({ onEvent: handler, pull: async () => null, close() {} }),
           invokeWindowCommand: async (command, expectation, extra) => {
             commands.push({ command, expectation, extra });
           },
@@ -173,6 +174,7 @@ test('宠物窗：键盘 Enter/Space 打开气泡；aria 文案同步双击与�
 function bubbleSnapshotFixture(overrides = {}) {
   return {
     revision: 3,
+    presentationRevision: overrides.presentationRevision ?? overrides.revision ?? 3,
     mode: 'offline',
     revoked: false,
     notice: null,
@@ -231,6 +233,7 @@ function bubbleComponent() {
       }
       if (name === '../platform/tauri') {
         return {
+          createThemeStateReceiver: (handler) => ({ onEvent: handler, pull: async () => null, close() {} }),
           requestRawSnapshot: async () => rawSnapshot,
           dispatchBubbleCommand: (command, expectation) =>
             new Promise((resolve, reject) => {
@@ -240,7 +243,7 @@ function bubbleComponent() {
             commands.push({ command, expectation, extra });
           },
           listenBubbleOpenEvents: async () => () => {},
-          listenBubbleSnapshotEvents: async (handler) => {
+          listenBubbleSnapshotInvalidations: async (handler) => {
             snapshotHandler = handler;
             return () => {};
           },
@@ -296,6 +299,69 @@ test('气泡：打开时从快照取草稿并聚焦输入框语义', async () =>
   assert.equal(instance.api.input.value, '宿主草稿');
   assert.equal(instance.api.revoked.value, false);
   assert.equal(instance.api.totalMessages.value, 2);
+});
+
+test('气泡草稿：A→B→A 保留原作用域文本，旧队列不重绑或自动派发', async () => {
+  const instance = bubbleComponent();
+  await instance.api.openBubbleWindow('chat');
+  instance.api.onInput(bubbleInputEvent('A 的待同步草稿'));
+  assert.equal(instance.dispatches.length, 1);
+  assert.deepEqual(plain(instance.dispatches[0].expectation), {
+    expectedBuddyId: 'buddy-a',
+    expectedBuddiesRevision: 2,
+  });
+
+  instance.api.applySnapshot(bubbleSnapshotFixture({
+    revision: 1,
+    presentationRevision: 4,
+    activeBuddyId: 'buddy-b',
+    buddiesRevision: 5,
+    activeSessionId: 'sess-b',
+    sessionsRevision: 8,
+    chat: { draft: 'B 的宿主草稿', status: 'ready', failure: null, recentMessages: [], totalMessages: 0 },
+  }));
+  assert.equal(instance.api.input.value, 'B 的宿主草稿');
+  instance.reply(0);
+  await instance.flush();
+  assert.equal(instance.dispatches.length, 1, 'A 的待发文本不能带 B 的预期继续派发');
+
+  instance.api.applySnapshot(bubbleSnapshotFixture({
+    revision: 2,
+    presentationRevision: 5,
+    activeBuddyId: 'buddy-a',
+    buddiesRevision: 6,
+    activeSessionId: 'sess-1',
+    sessionsRevision: 9,
+  }));
+  assert.equal(instance.api.input.value, 'A 的待同步草稿', '目录版本推进后仍按原伙伴/会话恢复本地未同步文本');
+  assert.equal(instance.dispatches.length, 1, '回到 A 不自动重发');
+});
+
+test('气泡发送：作用域切换后迟到回执不清空新输入或改写新锁状态', async () => {
+  const instance = bubbleComponent();
+  await instance.api.openBubbleWindow('chat');
+  instance.api.onInput(bubbleInputEvent('A 的消息'));
+  const sending = instance.api.sendNow();
+  assert.equal(instance.dispatches.length, 1, '先同步 A 草稿');
+  instance.reply(0);
+  await instance.flush();
+  assert.equal(instance.dispatches.length, 2, '草稿确认后才派发 A send');
+
+  instance.api.applySnapshot(bubbleSnapshotFixture({
+    revision: 1,
+    presentationRevision: 4,
+    activeBuddyId: 'buddy-b',
+    buddiesRevision: 5,
+    activeSessionId: 'sess-b',
+    sessionsRevision: 8,
+    chat: { draft: 'B 的输入', status: 'ready', failure: null, recentMessages: [], totalMessages: 0 },
+  }));
+  instance.reply(1);
+  await sending;
+  assert.equal(instance.api.input.value, 'B 的输入');
+  assert.equal(instance.api.busy.value, false);
+  assert.equal(instance.api.unknownLatched.value, false);
+  assert.equal(instance.dispatches.length, 2, 'A 回执不能触发新作用域动作');
 });
 
 test('气泡：Enter 发送先 flush 草稿再发 send；Esc 收起；组字期间不发送', async () => {

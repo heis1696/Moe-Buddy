@@ -1,6 +1,13 @@
 import { IPC_CONTRACT } from './contract';
 import type { MaterialCommand } from './material';
-import type { BuddyExpectation, ManagementExitView, PanelName, SessionExpectation } from './types';
+import type {
+  BuddyExpectation,
+  EndpointKind,
+  ManagementExitView,
+  PanelName,
+  ParameterView,
+  SessionExpectation,
+} from './types';
 
 /** 与 Rust 宿主冻结的 IPC 名称。前端不得另造命令或事件。 */
 export const IPC = {
@@ -109,6 +116,47 @@ export interface ConfigureModelFields {
   apiKey: string | null;
 }
 
+/** 连接预设的非秘密字段；连接不拥有模型和参数。 */
+export interface ConnectionFields {
+  name: string;
+  protocol: string;
+  endpoint: string;
+  /** `complete` 原样发送；`service_root` 由宿主解析出完整聊天请求路径。 */
+  endpointKind: EndpointKind;
+}
+
+/** 连接命令的目标与乐观并发栅栏：连接版本和目录修订都取发起时的快照。 */
+export interface ConnectionTarget {
+  id: string;
+  expectedVersion: number;
+  expectedConnectionsRevision: number;
+}
+
+/**
+ * 连接测试随连接一并探测的用途：`model` 为 null 时只探测连接本身（地址与凭据），
+ * 给出模型与参数时探测这份用途是否被服务接受。两种情况都不带人设、记忆或会话历史。
+ */
+export interface ConnectionTestFields {
+  model: string | null;
+  parameters: ParameterView[];
+}
+
+/** 伙伴聊天用途：引用连接，并独立保存模型与受支持参数。 */
+export interface ChatUsageFields {
+  connectionId: string;
+  /**
+   * 用户选中该连接时看到的 `ConnectionView.version`。未被引用的连接改址不会推进
+   * 伙伴修订，宿主以此识别旧表单：与当前目录不一致即 `connection_stale`，未执行。
+   */
+  expectedConnectionVersion: number;
+  model: string;
+  /** 整数用十进制字符串；名称不得重复。 */
+  parameters: ParameterView[];
+  persona: string;
+  /** 发送许可只在本次进程有效，每次绑定都显式给出。 */
+  allowTransmission: boolean;
+}
+
 export type DispatchCommand =
   | {
       kind: 'create_buddy';
@@ -118,6 +166,25 @@ export type DispatchCommand =
     }
   | { kind: 'switch_buddy'; id: string }
   | { kind: 'rename_buddy'; label: string; expectedManagementDraftVersion: number }
+  | ({ kind: 'create_connection' } & ConnectionFields & {
+      /** 发起时的目录修订；过期即 NotExecuted。 */
+      expectedConnectionsRevision: number;
+      /** 字符串设置本次进程凭据；null 或空串表示暂不设置。 */
+      apiKey: string | null;
+    })
+  | ({ kind: 'update_connection'; id: string; expectedVersion: number } & ConnectionFields & {
+      expectedConnectionsRevision: number;
+      /** 字符串替换（空串清除）；null 仅在地址与协议未变化时保留本次进程凭据。 */
+      apiKey: string | null;
+    })
+  | {
+      kind: 'delete_connection';
+      id: string;
+      expectedVersion: number;
+      expectedConnectionsRevision: number;
+    }
+  | ({ kind: 'test_connection' } & ConnectionTarget & ConnectionTestFields)
+  | ({ kind: 'bind_chat_usage' } & ChatUsageFields)
   | { kind: 'set_draft'; text: string; expectedSessionId: string | null; expectedSessionsRevision: number }
   | { kind: 'send'; expectedSessionId: string | null; expectedSessionsRevision: number }
   | { kind: 'new_session'; expectedSessionId: string | null; expectedSessionsRevision: number }
@@ -259,6 +326,107 @@ export function configureModelCommand(fields: ConfigureModelFields): DispatchCom
 
 export function selectPresetCommand(id: string): DispatchCommand {
   return { kind: 'select_preset', id };
+}
+
+/** C1 应用级连接命令；仍只走 main 的受控派发入口。 */
+export const CONNECTION_COMMANDS = IPC_CONTRACT.connectionCommands as readonly (
+  | 'create_connection'
+  | 'update_connection'
+  | 'delete_connection'
+  | 'bind_chat_usage'
+  | 'test_connection'
+)[];
+
+/**
+ * 构造受支持参数的线格式。整数用十进制字符串，避免经 JavaScript 数字丢精度。
+ * 这里只做形状转换，允许集合与范围由宿主裁决。
+ */
+export function parameter(name: string, kind: 'number', value: number): ParameterView;
+/** 整数以字符串传入以保真；普通范围内的数字也可以。 */
+export function parameter(
+  name: string,
+  kind: 'integer',
+  value: string | number,
+): ParameterView;
+export function parameter(name: string, kind: 'boolean', value: boolean): ParameterView;
+export function parameter(name: string, kind: 'text', value: string): ParameterView;
+export function parameter(
+  name: string,
+  kind: ParameterView['kind'],
+  value: number | string | boolean,
+): ParameterView {
+  if (kind === 'integer') {
+    return { name, kind, value: String(value) };
+  }
+  if (kind === 'number') {
+    return { name, kind, value: Number(value) };
+  }
+  if (kind === 'boolean') {
+    return { name, kind, value: Boolean(value) };
+  }
+  return { name, kind, value: String(value) };
+}
+
+export function createConnectionCommand(
+  fields: ConnectionFields,
+  expectedConnectionsRevision: number,
+  apiKey: string | null = null,
+): DispatchCommand {
+  return { kind: 'create_connection', ...fields, expectedConnectionsRevision, apiKey };
+}
+
+export function updateConnectionCommand(
+  target: ConnectionTarget,
+  fields: ConnectionFields,
+  apiKey: string | null,
+): DispatchCommand {
+  return {
+    kind: 'update_connection',
+    id: target.id,
+    expectedVersion: target.expectedVersion,
+    expectedConnectionsRevision: target.expectedConnectionsRevision,
+    ...fields,
+    apiKey,
+  };
+}
+
+export function deleteConnectionCommand(target: ConnectionTarget): DispatchCommand {
+  return {
+    kind: 'delete_connection',
+    id: target.id,
+    expectedVersion: target.expectedVersion,
+    expectedConnectionsRevision: target.expectedConnectionsRevision,
+  };
+}
+
+/**
+ * 测试一条已保存的连接。凭据由宿主取该连接本次进程的 Key，命令里没有任何
+ * 人设、历史或许可字段；`model` 必须显式给出（null 或字符串）。
+ */
+export function testConnectionCommand(
+  target: ConnectionTarget,
+  fields: ConnectionTestFields,
+): DispatchCommand {
+  return {
+    kind: 'test_connection',
+    id: target.id,
+    expectedVersion: target.expectedVersion,
+    expectedConnectionsRevision: target.expectedConnectionsRevision,
+    model: fields.model,
+    parameters: fields.parameters.map((item) => ({ ...item })),
+  };
+}
+
+export function bindChatUsageCommand(fields: ChatUsageFields): DispatchCommand {
+  return {
+    kind: 'bind_chat_usage',
+    connectionId: fields.connectionId,
+    expectedConnectionVersion: fields.expectedConnectionVersion,
+    model: fields.model,
+    parameters: fields.parameters.map((item) => ({ ...item })),
+    persona: fields.persona,
+    allowTransmission: fields.allowTransmission,
+  };
 }
 
 export function rememberCommand(text: string): DispatchCommand {

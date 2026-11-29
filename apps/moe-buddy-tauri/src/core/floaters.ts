@@ -17,6 +17,7 @@ export interface BubbleChatView {
 /** 气泡窗受限快照：只含当前会话聊天所需最小状态与派发回执所需预期。 */
 export interface BubbleSnapshot {
   revision: number;
+  presentationRevision: number;
   mode: string;
   revoked: boolean;
   notice: string | null;
@@ -33,6 +34,7 @@ export interface BubbleSnapshot {
 /** 菜单窗受限快照：状态头、预设摘要与素材播放所需伙伴预期。 */
 export interface MenuSnapshot {
   revision: number;
+  presentationRevision: number;
   revoked: boolean;
   notice: string | null;
   buddyLabel: string | null;
@@ -76,6 +78,7 @@ function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): 
 
 const BUBBLE_KEYS = [
   'revision',
+  'presentationRevision',
   'mode',
   'revoked',
   'notice',
@@ -93,6 +96,7 @@ const BUBBLE_CHAT_KEYS = ['draft', 'status', 'failure', 'recentMessages', 'total
 
 const MENU_KEYS = [
   'revision',
+  'presentationRevision',
   'revoked',
   'notice',
   'buddyLabel',
@@ -105,7 +109,11 @@ const MENU_KEYS = [
 
 export function parseBubbleSnapshot(value: unknown): BubbleSnapshot | null {
   if (!isRecord(value) || !hasExactKeys(value, BUBBLE_KEYS)) return null;
-  if (!isSafeCount(value.revision) || typeof value.mode !== 'string') return null;
+  if (
+    !isSafeCount(value.revision) ||
+    !isSafeCount(value.presentationRevision) ||
+    typeof value.mode !== 'string'
+  ) return null;
   if (typeof value.revoked !== 'boolean' || !isOptionalText(value.notice)) return null;
   if (
     (value.activeBuddyId !== null && typeof value.activeBuddyId !== 'string') ||
@@ -133,6 +141,7 @@ export function parseBubbleSnapshot(value: unknown): BubbleSnapshot | null {
   }
   return {
     revision: value.revision,
+    presentationRevision: value.presentationRevision,
     mode: value.mode,
     revoked: value.revoked,
     notice: value.notice,
@@ -155,7 +164,11 @@ export function parseBubbleSnapshot(value: unknown): BubbleSnapshot | null {
 
 export function parseMenuSnapshot(value: unknown): MenuSnapshot | null {
   if (!isRecord(value) || !hasExactKeys(value, MENU_KEYS)) return null;
-  if (!isSafeCount(value.revision) || typeof value.revoked !== 'boolean') return null;
+  if (
+    !isSafeCount(value.revision) ||
+    !isSafeCount(value.presentationRevision) ||
+    typeof value.revoked !== 'boolean'
+  ) return null;
   if (!isOptionalText(value.notice) || !isOptionalText(value.buddyLabel)) return null;
   if (
     (value.activeBuddyId !== null && typeof value.activeBuddyId !== 'string') ||
@@ -168,6 +181,7 @@ export function parseMenuSnapshot(value: unknown): MenuSnapshot | null {
   }
   return {
     revision: value.revision,
+    presentationRevision: value.presentationRevision,
     revoked: value.revoked,
     notice: value.notice,
     buddyLabel: value.buddyLabel,

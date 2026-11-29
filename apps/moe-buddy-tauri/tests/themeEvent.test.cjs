@@ -198,7 +198,8 @@ test('主题上报：broadcastTheme 只由 main 调用 prototype_theme，参数�
 test('主题接收：listenThemeEvents 校验后写 html，复位值清除内联覆盖', async () => {
   const view = tauriModule('bubble');
   const received = [];
-  await view.api.listenThemeEvents((payload) => received.push(payload));
+  const receiver = view.api.createThemeStateReceiver((payload) => received.push(payload));
+  const unlisten = await view.api.listenThemeEvents(receiver.onEvent);
   assert.equal(view.listeners.length, 1);
   assert.equal(view.listeners[0].eventName, 'prototype://theme');
 
@@ -221,6 +222,8 @@ test('主题接收：listenThemeEvents 校验后写 html，复位值清除内联
   assert.equal(view.documentElement.style.getPropertyValue('--h'), '');
   assert.equal(view.documentElement.style.getPropertyValue('--cm'), '');
   assert.equal(themeEventIsDefault(received.at(-1)), true);
+  receiver.close();
+  await unlisten();
 });
 
 test('主题补拉：pullThemeState 应用宿主缓存主题；失败保持基准外观', async () => {
@@ -244,6 +247,47 @@ test('主题补拉：pullThemeState 应用宿主缓存主题；失败保持基�
   assert.equal(await failing.api.pullThemeState(), null);
   assert.equal('theme' in failing.documentElement.dataset, false);
   assert.equal(failing.documentElement.style.getPropertyValue('--h'), '');
+});
+
+test('主题接收：补拉期间的新事件使旧查询失效，关闭后迟到回包不应用', async () => {
+  let resolveRead;
+  const view = tauriModule('bubble', (command) => {
+    if (command === 'prototype_theme_state') {
+      return new Promise((resolve) => { resolveRead = resolve; });
+    }
+    return null;
+  });
+  const delivered = [];
+  const receiver = view.api.createThemeStateReceiver((payload) => delivered.push(payload));
+  const unlisten = await view.api.listenThemeEvents(receiver.onEvent);
+  const pulling = receiver.pull();
+  await flush();
+  view.listeners[0].callback({ payload: { hue: 280, chroma: 0.9, mode: 'dark' } });
+  resolveRead({ hue: 210, chroma: 0.7, mode: 'light' });
+  assert.equal(await pulling, null, '旧补拉不应覆盖事件');
+  assert.equal(view.documentElement.dataset.theme, 'dark');
+  assert.equal(view.documentElement.style.getPropertyValue('--h'), '280');
+  assert.equal(delivered.length, 1);
+
+  let resolveLate;
+  let lateAttempts = 0;
+  const closing = tauriModule('menu', (command) => {
+    if (command === 'prototype_theme_state') {
+      lateAttempts += 1;
+      return new Promise((resolve) => { resolveLate = resolve; });
+    }
+    return null;
+  });
+  const closeReceiver = closing.api.createThemeStateReceiver((payload) => delivered.push(payload));
+  const latePull = closeReceiver.pull();
+  await flush();
+  closeReceiver.close();
+  resolveLate({ hue: 210, chroma: 0.7, mode: 'dark' });
+  assert.equal(await latePull, null);
+  assert.equal(lateAttempts, 1, '卸载后不再重试');
+  assert.equal('theme' in closing.documentElement.dataset, false);
+  await unlisten();
+  receiver.close();
 });
 
 test('主题上报：主窗观察 html 深浅色与 .themed 变量，仅在变化时上报', async () => {

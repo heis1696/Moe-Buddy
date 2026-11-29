@@ -27,6 +27,7 @@ function scriptOf(componentPath, probeSource) {
 function menuSnapshotFixture(overrides = {}) {
   const parsed = parseMenuSnapshot({
     revision: 3,
+    presentationRevision: overrides.presentationRevision ?? overrides.revision ?? 3,
     revoked: false,
     notice: null,
     buddyLabel: '旧伙伴',
@@ -75,7 +76,7 @@ function menuComponent() {
       applyMenuSnapshot, applyMaterial, openMenu, refreshState,
       get stateSeq() { return stateSeq; },
       get revokeGeneration() { return revokeGeneration; },
-      get latestRevision() { return latestRevision; },
+      get latestPresentationRevision() { return latestPresentationRevision; },
     };
   `,
   );
@@ -94,6 +95,7 @@ function menuComponent() {
       }
       if (name === '../platform/tauri') {
         return {
+          createThemeStateReceiver: (handler) => ({ onEvent: handler, pull: async () => null, close() {} }),
           requestRawSnapshot: () =>
             new Promise((resolve, reject) => {
               rawRequests.push({ resolve, reject });
@@ -108,7 +110,7 @@ function menuComponent() {
           },
           listenMaterialEvents: async () => () => {},
           listenMenuOpenEvents: async () => () => {},
-          listenMenuSnapshotEvents: async () => () => {},
+          listenMenuSnapshotInvalidations: async () => () => {},
           listenThemeEvents: async () => () => {},
         };
       }
@@ -211,20 +213,22 @@ test('菜单 P1：并发刷新只接受最新序号的回包', async () => {
   await instance.flush();
   const second = instance.api.refreshState();
   await instance.flush();
-  assert.equal(instance.rawRequests.length, 2);
+  assert.equal(instance.rawRequests.length, 1, '并发刷新保持单个在途读取');
 
+  instance.resolveRaw(0, {
+    snapshot: menuSnapshotFixture({ revision: 2, buddyLabel: '旧伙伴' }),
+    error: null,
+  });
+  await instance.flush();
+  assert.equal(instance.rawRequests.length, 2, '待处理刷新在首个读取结束后执行');
   instance.resolveRaw(1, {
     snapshot: menuSnapshotFixture({ revision: 8, buddyLabel: '新伙伴' }),
     error: null,
   });
   await instance.flush();
   assert.equal(instance.api.headerBuddy.value, '新伙伴');
-
-  instance.resolveRaw(0, {
-    snapshot: menuSnapshotFixture({ revision: 2, buddyLabel: '旧伙伴' }),
-    error: null,
-  });
-  await opening;
+  instance.resolveMaterial(0, materialStateFixture());
+  await Promise.all([opening, second]);
   await instance.flush();
   assert.equal(instance.api.view.value.revision, 8, '旧序号回包不得覆盖新状态');
   assert.equal(instance.api.headerBuddy.value, '新伙伴');
@@ -316,7 +320,7 @@ test('菜单 P1：撤权后再次刷新并注入非撤权回包，撤权锁存�
   assert.equal(instance.api.headerPreset.value, '');
   assert.equal(instance.api.material.value, null);
   assert.equal(instance.materialRequests.length, 1, '已撤权不再读取素材');
-  assert.equal(instance.api.latestRevision, 9, '非撤权回包不得推进已接受修订');
+  assert.equal(instance.api.latestPresentationRevision, 9, '非撤权回包不得推进已接受呈现修订');
   assert.deepEqual(reachableIds(instance.api.tree.value), ['control', 'quit']);
 });
 
@@ -331,7 +335,7 @@ test('菜单 P2：较新的快照事件不被旧 revision 刷新回包覆盖', a
     menuSnapshotFixture({ revision: 8, buddyLabel: '事件伙伴', activePreset: '事件预设' }),
   );
   assert.equal(instance.api.view.value.revision, 8);
-  assert.equal(instance.api.latestRevision, 8);
+  assert.equal(instance.api.latestPresentationRevision, 8);
 
   // 打开时发出的回包 revision 2 此刻才到：修订更旧，整条丢弃；
   // 该回包不会让刷新提前返回，仍会发起一次素材读取，需一并收尾。
@@ -348,6 +352,49 @@ test('菜单 P2：较新的快照事件不被旧 revision 刷新回包覆盖', a
   assert.equal(instance.api.view.value.revision, 8, '旧 revision 回包不得覆盖新事件');
   assert.equal(instance.api.headerBuddy.value, '事件伙伴');
   assert.equal(instance.api.headerPreset.value, '事件预设');
+});
+
+test('菜单呈现排序：A→B 业务修订回退可落地，迟到查询不能撤销关闭确认', async () => {
+  const instance = menuComponent();
+  instance.api.applyMenuSnapshot(menuSnapshotFixture({
+    revision: 20,
+    presentationRevision: 20,
+    buddyLabel: '伙伴 A',
+  }));
+  instance.api.applyMenuSnapshot(menuSnapshotFixture({
+    revision: 3,
+    presentationRevision: 21,
+    buddyLabel: '伙伴 B',
+    closeConfirmation: true,
+  }));
+  assert.equal(instance.api.view.value.revision, 3);
+  assert.equal(instance.api.view.value.presentationRevision, 21);
+  assert.equal(instance.api.view.value.buddyLabel, '伙伴 B');
+  assert.equal(instance.api.view.value.closeConfirmation, true);
+  instance.api.applyMenuSnapshot(menuSnapshotFixture({
+    revision: 3,
+    presentationRevision: 22,
+    buddyLabel: '伙伴 B',
+    closeConfirmation: true,
+  }));
+  assert.equal(instance.api.view.value.presentationRevision, 22, '同业务修订的较新呈现状态必须落地');
+
+  const refresh = instance.api.refreshState();
+  await instance.flush();
+  instance.resolveRaw(0, {
+    snapshot: menuSnapshotFixture({
+      revision: 22,
+      presentationRevision: 20,
+      buddyLabel: '迟到查询',
+      closeConfirmation: false,
+    }),
+    error: null,
+  });
+  await instance.flush();
+  assert.equal(instance.api.view.value.closeConfirmation, true, '旧呈现不得回退确认态');
+  assert.equal(instance.api.view.value.buddyLabel, '伙伴 B');
+  instance.resolveMaterial(0, materialStateFixture());
+  await refresh;
 });
 
 test('菜单 P2：较新的 paused 素材事件不被旧 playing 回包覆盖', async () => {

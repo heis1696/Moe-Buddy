@@ -29,6 +29,25 @@ import {
   type WindowCommand,
 } from '../core/protocol';
 import { parseSnapshotResponse } from '../core/snapshot';
+import { createSnapshotRefreshAdapter, parseSnapshotInvalidation } from '../core/snapshotInvalidation';
+import {
+  parseWorkbenchHostState,
+  WORKBENCH_IPC_COMMAND,
+  WORKBENCH_STATE_EVENT,
+  workbenchCommandAllowed,
+  type WorkbenchCommandBody,
+  type WorkbenchHostState,
+} from '../core/workbenchIpc';
+import {
+  parseWorkbenchProjectReply,
+  parseWorkbenchProjectState,
+  WORKBENCH_PROJECT_IPC_COMMAND,
+  WORKBENCH_PROJECT_STATE_EVENT,
+  workbenchProjectCommandAllowed,
+  type WorkbenchProjectCommandBody,
+  type WorkbenchProjectReply,
+  type WorkbenchProjectState,
+} from '../core/workbenchProjectIpc';
 import {
   THEME_EVENT_DEFAULT,
   parseThemeEvent,
@@ -56,6 +75,12 @@ import type {
   PrototypeError,
   SnapshotResponse,
 } from '../core/types';
+import { WORKBENCH_GENERATION_IPC, parseGenerationIpcRequest, type GenerationCommand } from '../core/workbenchGenerationIpc';
+import { WORKBENCH_TOOLS_IPC, parseToolsCommand, type ToolsCommand } from '../core/workbenchToolsIpc';
+import { WORKBENCH_TOOLS_EVENT, parseToolsInvalidation } from '../core/workbenchToolsInvalidation';
+import { ASSISTANT_IPC, ASSISTANT_STATE_EVENT, parseAssistantIpcRequest, type AssistantCommand } from '../core/workbenchAssistantIpc';
+import { MCP_IPC, MCP_STATE_EVENT, parseMcpIpcRequest, type McpCommand } from '../core/workbenchMcpIpc';
+import { parseControlInvalidation } from '../core/workbenchControlInvalidation';
 
 /**
  * 原生拖放信号保留路径与物理坐标。坐标原样转交界面做素材区域判断；不写入日志、
@@ -94,6 +119,130 @@ async function invokeFixed<T>(
     // 原始 invoke 错误不进入界面；只暴露本适配层定义的固定安全错误。
     throw new PrototypeBoundaryError(code, message);
   }
+}
+
+export async function dispatchWorkbenchCommand(command: WorkbenchCommandBody): Promise<WorkbenchHostState> {
+  if (!workbenchCommandAllowed(currentWindowLabel(), command.type)) {
+    throw new PrototypeBoundaryError('workbench_command_not_allowed', '当前窗口不允许执行该工作台命令');
+  }
+  const payload = await invokeFixed<unknown>(WORKBENCH_IPC_COMMAND, { command }, 'workbench_unavailable', '桌面宿主未能完成工作台命令');
+  const parsed = parseWorkbenchHostState(payload);
+  if (parsed === null) throw new PrototypeBoundaryError('invalid_workbench_state', '桌面宿主返回了无法识别的工作台状态');
+  return parsed;
+}
+
+export function listenWorkbenchEvents(handler: (state: WorkbenchHostState | null) => void): Promise<UnlistenFn> {
+  return listen<unknown>(WORKBENCH_STATE_EVENT, (event) => handler(parseWorkbenchHostState(event.payload)));
+}
+
+/**
+ * 素材画布项目命令：仅实际 workbench 窗口可用；回复只接受精确的
+ * `{ state, receipt }`。调用失败与形状无效都收敛为本层固定安全错误，
+ * 由父桥按 invalid_reply / unavailable 分别呈现。
+ */
+export async function dispatchWorkbenchProjectCommand(
+  command: WorkbenchProjectCommandBody,
+): Promise<WorkbenchProjectReply> {
+  if (!workbenchProjectCommandAllowed(currentWindowLabel())) {
+    throw new PrototypeBoundaryError('workbench_command_not_allowed', '当前窗口不允许执行素材画布命令');
+  }
+  const payload = await invokeFixed<unknown>(
+    WORKBENCH_PROJECT_IPC_COMMAND,
+    { command },
+    'workbench_unavailable',
+    '桌面端未能完成素材画布命令',
+  );
+  const parsed = parseWorkbenchProjectReply(payload);
+  if (parsed === null) {
+    throw new PrototypeBoundaryError('invalid_workbench_state', '桌面端返回了无法识别的素材画布状态');
+  }
+  return parsed;
+}
+
+/** 素材画布状态事件只含四字段投影；非法负载按 null 交给调用方丢弃。 */
+export function listenWorkbenchProjectEvents(
+  handler: (state: WorkbenchProjectState | null) => void,
+): Promise<UnlistenFn> {
+  return listen<unknown>(WORKBENCH_PROJECT_STATE_EVENT, (event) => {
+    handler(parseWorkbenchProjectState(event.payload));
+  });
+}
+
+/** W2b IPC is available only to the real workbench window; the parent injects the load fence. */
+export async function dispatchWorkbenchGenerationCommand(
+  documentRevision: number | null,
+  command: GenerationCommand,
+): Promise<unknown> {
+  if (!workbenchProjectCommandAllowed(currentWindowLabel())) {
+    throw new PrototypeBoundaryError('workbench_command_not_allowed', '当前窗口不允许执行生成任务命令');
+  }
+  const request = parseGenerationIpcRequest({ documentRevision, command }, true);
+  if (request === null) throw new PrototypeBoundaryError('invalid_workbench_generation', '生成任务命令参数无法识别');
+  return invokeFixed<unknown>(
+    WORKBENCH_GENERATION_IPC,
+    { documentRevision: request.documentRevision, command: request.command },
+    'workbench_generation_unavailable',
+    '桌面端未能完成生成任务命令',
+  );
+}
+
+/** Invalidations carry only a revision. Payload data is never treated as generation state. */
+export function listenWorkbenchGenerationEvents(handler: (payload: unknown) => void): Promise<UnlistenFn> {
+  return listen<unknown>('prototype://workbench-generation', (event) => handler(event.payload));
+}
+
+export async function dispatchWorkbenchToolsCommand(documentRevision: number | null, command: ToolsCommand): Promise<unknown> {
+  if (!workbenchProjectCommandAllowed(currentWindowLabel())) {
+    throw new PrototypeBoundaryError('workbench_command_not_allowed', '当前窗口不允许执行画布工具');
+  }
+  if (parseToolsCommand(command) === null || !(documentRevision === null || (Number.isSafeInteger(documentRevision) && documentRevision > 0))
+    || (command.type !== 'state' && documentRevision === null)) {
+    throw new PrototypeBoundaryError('invalid_workbench_tools', '画布工具参数无法识别');
+  }
+  return invokeFixed(WORKBENCH_TOOLS_IPC, { documentRevision, command }, 'workbench_tools_unavailable', '桌面端未能完成画布操作');
+}
+
+export function listenWorkbenchToolsEvents(handler: (payload: unknown) => void): Promise<UnlistenFn> {
+  return listen<unknown>(WORKBENCH_TOOLS_EVENT, event => {
+    const payload = parseToolsInvalidation(event.payload);
+    if (payload !== null) handler(payload);
+  });
+}
+
+/** W2c assistant commands: the parent injects the W2b document revision. */
+export async function dispatchWorkbenchAssistantCommand(documentRevision: number | null, command: AssistantCommand): Promise<unknown> {
+  if (!workbenchProjectCommandAllowed(currentWindowLabel())) {
+    throw new PrototypeBoundaryError('workbench_command_not_allowed', '当前窗口不允许执行内置助手命令');
+  }
+  const request = parseAssistantIpcRequest({ documentRevision, command });
+  if (request === null) throw new PrototypeBoundaryError('invalid_workbench_assistant', '内置助手命令参数无法识别');
+  return invokeFixed(ASSISTANT_IPC, { documentRevision: request.documentRevision, command: request.command }, 'workbench_assistant_unavailable', '桌面端未能完成内置助手命令');
+}
+
+/** Assistant notifications carry only `{ revision }`; payload data is never state. */
+export function listenWorkbenchAssistantEvents(handler: (payload: unknown) => void): Promise<UnlistenFn> {
+  return listen<unknown>(ASSISTANT_STATE_EVENT, event => {
+    const payload = parseControlInvalidation(event.payload);
+    if (payload !== null) handler(payload);
+  });
+}
+
+/** W2c MCP control commands: the parent injects the W2b document revision. */
+export async function dispatchWorkbenchMcpCommand(documentRevision: number | null, command: McpCommand): Promise<unknown> {
+  if (!workbenchProjectCommandAllowed(currentWindowLabel())) {
+    throw new PrototypeBoundaryError('workbench_command_not_allowed', '当前窗口不允许执行 MCP 控制命令');
+  }
+  const request = parseMcpIpcRequest({ documentRevision, command });
+  if (request === null) throw new PrototypeBoundaryError('invalid_workbench_mcp', 'MCP 控制命令参数无法识别');
+  return invokeFixed(MCP_IPC, { documentRevision: request.documentRevision, command: request.command }, 'workbench_mcp_unavailable', '桌面端未能完成 MCP 控制命令');
+}
+
+/** MCP notifications carry only `{ revision }`; they never carry a token. */
+export function listenWorkbenchMcpEvents(handler: (payload: unknown) => void): Promise<UnlistenFn> {
+  return listen<unknown>(MCP_STATE_EVENT, event => {
+    const payload = parseControlInvalidation(event.payload);
+    if (payload !== null) handler(payload);
+  });
 }
 
 function parseSnapshotOrThrow(payload: unknown): SnapshotResponse {
@@ -449,13 +598,37 @@ export function listenDragDropEvent(
   });
 }
 
-/** 直接返回宿主授予的 unlisten；释放结果由调用方通过 core/listeners 显式观察。 */
+/**
+ * 主窗快照通知：宿主只发布 `{ revision }` 失效信号，完整快照必须经
+ * `prototype_snapshot` 重读。适配器把并发通知合并为一次在途读取加一次
+ * 待处理读取，并在解绑时关闭，迟到的重读回包不再进入界面。
+ */
 export function listenSnapshotEvents(
   handler: (response: SnapshotResponse | null) => void,
 ): Promise<UnlistenFn> {
-  return listen<unknown>(IPC.snapshotEvent, (event) => {
-    handler(parseSnapshotResponse(event.payload));
-  });
+  return listenInvalidatedSnapshot(IPC.snapshotEvent, requestSnapshot, handler);
+}
+
+/**
+ * 通知重读适配：事件负载只作为失效信号，读取仍走窗口自己的 snapshot
+ * 命令；读取失败或负载非法时按 null 交给调用方，不伪造快照。
+ */
+function listenInvalidatedSnapshot<T>(
+  eventName: string,
+  read: () => Promise<T>,
+  handler: (value: T | null) => void,
+): Promise<UnlistenFn> {
+  const refresh = createSnapshotRefreshAdapter(read, handler);
+  return listen<unknown>(eventName, (event) => refresh.notify(event.payload)).then(
+    (unlisten) => () => {
+      refresh.close();
+      unlisten();
+    },
+    (error: unknown) => {
+      refresh.close();
+      throw error;
+    },
+  );
 }
 
 export function listenFrameEvents(
@@ -495,21 +668,42 @@ export function listenMenuOpenEvents(
   });
 }
 
-/** 气泡窗的受限快照事件（独立事件名，宿主定向发布）；非法负载明确丢弃。 */
+/**
+ * 气泡窗的受限快照通知：事件只有 `{ revision }`，重读本窗 `prototype_snapshot`
+ * 得到宿主收窄的信封。同修订的合法变化也允许重读落地，由窗口自行做撤权
+ * 锁存与迟到回包排序；解绑时关闭适配器。
+ */
 export function listenBubbleSnapshotEvents(
   handler: (snapshot: BubbleSnapshot | null) => void,
 ): Promise<UnlistenFn> {
+  return listenInvalidatedSnapshot<BubbleSnapshot | null>(
+    IPC.bubbleSnapshotEvent,
+    async () => parseFloatEnvelope(await requestRawSnapshot(), parseBubbleSnapshot),
+    handler,
+  );
+}
+
+/** 浮窗失效通知只触发组件自己的统一刷新入口，与显式读取共用请求/撤权代际。 */
+export function listenBubbleSnapshotInvalidations(handler: () => void): Promise<UnlistenFn> {
   return listen<unknown>(IPC.bubbleSnapshotEvent, (event) => {
-    handler(parseFloatEnvelope(event.payload, parseBubbleSnapshot));
+    if (parseSnapshotInvalidation(event.payload) !== null) handler();
   });
 }
 
-/** 菜单窗的受限快照事件（独立事件名，宿主定向发布）；非法负载明确丢弃。 */
+/** 菜单窗的受限快照通知：与气泡同构，重读后按菜单信封解析。 */
 export function listenMenuSnapshotEvents(
   handler: (snapshot: MenuSnapshot | null) => void,
 ): Promise<UnlistenFn> {
+  return listenInvalidatedSnapshot<MenuSnapshot | null>(
+    IPC.menuSnapshotEvent,
+    async () => parseFloatEnvelope(await requestRawSnapshot(), parseMenuSnapshot),
+    handler,
+  );
+}
+
+export function listenMenuSnapshotInvalidations(handler: () => void): Promise<UnlistenFn> {
   return listen<unknown>(IPC.menuSnapshotEvent, (event) => {
-    handler(parseFloatEnvelope(event.payload, parseMenuSnapshot));
+    if (parseSnapshotInvalidation(event.payload) !== null) handler();
   });
 }
 
@@ -587,8 +781,84 @@ export function listenThemeEvents(
   handler?: (payload: ThemeEventPayload | null) => void,
 ): Promise<UnlistenFn> {
   return listen<unknown>(IPC.themeEvent, (event) => {
-    handler?.(applyThemeEvent(event.payload));
+    handler?.(parseThemeEvent(event.payload));
   });
+}
+
+/**
+ * A window-local theme subscription and startup read share one receive generation.
+ * A valid event that arrives while a read is pending makes that read stale.
+ */
+export function createThemeStateReceiver(
+  handler: (payload: ThemeEventPayload | null) => void,
+): {
+  onEvent: (payload: ThemeEventPayload | null) => void;
+  pull: () => Promise<ThemeEventPayload | null>;
+  close: () => void;
+} {
+  let active = true;
+  let generation = 0;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let cancelRetry: (() => void) | null = null;
+
+  const waitToRetry = (): Promise<void> => new Promise((resolve) => {
+    if (!active) {
+      resolve();
+      return;
+    }
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      cancelRetry = null;
+      resolve();
+    }, 400);
+    cancelRetry = resolve;
+  });
+
+  return {
+    onEvent(payload) {
+      if (!active) return;
+      const parsed = parseThemeEvent(payload);
+      if (parsed === null) {
+        handler(null);
+        return;
+      }
+      generation += 1;
+      applyThemeEvent(parsed);
+      handler(parsed);
+    },
+    async pull() {
+      const requestGeneration = generation;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        if (!active || generation !== requestGeneration) return null;
+        try {
+          const state = await invokeFixed<unknown>(
+            IPC.themeState,
+            {},
+            'theme_unavailable',
+            '桌面端未能读取主题状态',
+          );
+          if (!active || generation !== requestGeneration) return null;
+          const parsed = parseThemeEvent(state);
+          if (parsed === null) return null;
+          this.onEvent(parsed);
+          return parsed;
+        } catch {
+          if (!active || generation !== requestGeneration || attempt === 2) return null;
+          await waitToRetry();
+        }
+      }
+      return null;
+    },
+    close() {
+      if (!active) return;
+      active = false;
+      generation += 1;
+      if (retryTimer !== null) clearTimeout(retryTimer);
+      retryTimer = null;
+      cancelRetry?.();
+      cancelRetry = null;
+    },
+  };
 }
 
 /**
@@ -598,20 +868,8 @@ export function listenThemeEvents(
  * IPC 单次抖动失败按固定间隔有界重试，避免整窗永久停留在令牌基准。
  */
 export async function pullThemeState(): Promise<ThemeEventPayload | null> {
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      const state = await invokeFixed<unknown>(
-        IPC.themeState,
-        {},
-        'theme_unavailable',
-        '桌面端未能读取主题状态',
-      );
-      return applyThemeEvent(state);
-    } catch {
-      if (attempt >= 2) return null;
-      await new Promise((resolve) => setTimeout(resolve, 400));
-    }
-  }
+  const receiver = createThemeStateReceiver(() => {});
+  return receiver.pull();
 }
 
 /** 主窗当前生效的主题：深浅色看 html[data-theme]，色相/浓淡看 .themed 内联变量。 */

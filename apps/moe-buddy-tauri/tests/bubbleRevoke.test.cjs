@@ -27,6 +27,7 @@ function scriptOf(componentPath, probeSource) {
 function bubbleSnapshotFixture(overrides = {}) {
   const base = {
     revision: 3,
+    presentationRevision: overrides.presentationRevision ?? overrides.revision ?? 3,
     mode: 'offline',
     revoked: false,
     notice: null,
@@ -76,7 +77,7 @@ function bubbleComponent() {
       applySnapshot, openBubbleWindow, refreshSnapshot,
       get requestSeq() { return requestSeq; },
       get revokeGeneration() { return revokeGeneration; },
-      get latestRevision() { return latestRevision; },
+      get latestPresentationRevision() { return latestPresentationRevision; },
     };
   `,
   );
@@ -95,6 +96,7 @@ function bubbleComponent() {
       }
       if (name === '../platform/tauri') {
         return {
+          createThemeStateReceiver: (handler) => ({ onEvent: handler, pull: async () => null, close() {} }),
           requestRawSnapshot: () =>
             new Promise((resolve, reject) => {
               rawRequests.push({ resolve, reject });
@@ -102,7 +104,7 @@ function bubbleComponent() {
           dispatchBubbleCommand: async () => ({ snapshot: null, error: null }),
           invokeWindowCommand: async () => {},
           listenBubbleOpenEvents: async () => () => {},
-          listenBubbleSnapshotEvents: async () => () => {},
+          listenBubbleSnapshotInvalidations: async () => () => {},
           listenThemeEvents: async () => () => {},
         };
       }
@@ -175,23 +177,21 @@ test('气泡 P1：并发刷新只接受最新序号的回包，旧序号整条�
   await instance.flush();
   assert.equal(instance.api.requestSeq, 1);
 
-  // 第二次刷新先完成，第一次（旧序号）才到。
+  // 第二次刷新与首次读取共用队列：先让旧请求收尾，再执行最新读取。
   const second = instance.api.refreshSnapshot();
   await instance.flush();
-  assert.equal(instance.rawRequests.length, 2);
-  instance.resolveRaw(1, {
-    snapshot: bubbleSnapshotFixture({ revision: 8, activePreset: '新预设' }),
-    error: null,
-  });
-  await second;
-  await instance.flush();
-  assert.equal(instance.api.view.value.activePreset, '新预设');
-
+  assert.equal(instance.rawRequests.length, 1, '并发刷新保持单个在途读取');
   instance.resolveRaw(0, {
     snapshot: bubbleSnapshotFixture({ revision: 2, activePreset: '旧预设' }),
     error: null,
   });
-  await opening;
+  await instance.flush();
+  assert.equal(instance.rawRequests.length, 2, '待处理刷新在旧读取收尾后执行');
+  instance.resolveRaw(1, {
+    snapshot: bubbleSnapshotFixture({ revision: 8, activePreset: '新预设' }),
+    error: null,
+  });
+  await Promise.all([opening, second]);
   await instance.flush();
   assert.equal(instance.api.view.value.revision, 8, '旧序号回包不得覆盖新状态');
   assert.equal(instance.api.view.value.activePreset, '新预设');
@@ -244,7 +244,7 @@ test('气泡 P1：撤权后再次刷新并注入非撤权回包，撤权锁存�
   assert.equal(instance.api.messages.value.length, 0, '消息不得复活');
   assert.equal(instance.api.input.value, '', '草稿不得回填');
   assert.equal(instance.api.canSend.value, false);
-  assert.equal(instance.api.latestRevision, 9, '非撤权回包不得推进已接受修订');
+  assert.equal(instance.api.latestPresentationRevision, 9, '非撤权回包不得推进已接受呈现修订');
 });
 
 test('气泡 P2：较新的快照事件不被旧 revision 刷新回包覆盖', async () => {
@@ -268,7 +268,7 @@ test('气泡 P2：较新的快照事件不被旧 revision 刷新回包覆盖', a
     }),
   );
   assert.equal(instance.api.view.value.revision, 8);
-  assert.equal(instance.api.latestRevision, 8);
+  assert.equal(instance.api.latestPresentationRevision, 8);
 
   // 更早发出的刷新回包 revision 2 此刻才到：修订更旧，整条丢弃。
   instance.resolveRaw(0, {

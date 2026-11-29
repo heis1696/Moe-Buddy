@@ -56,6 +56,97 @@ export interface ModelSettingsView {
   hasApiKey: boolean;
 }
 
+/**
+ * 连接服务地址的种类：`complete` 是历史完整端点，宿主原样发送、永不追加路径；
+ * `service_root` 是服务根地址，由宿主按协议解析出完整聊天请求路径。
+ */
+export type EndpointKind = 'complete' | 'service_root';
+
+/** 用途参数的线格式种类；整数用十进制字符串，避免超出安全整数范围丢精度。 */
+export type ParameterKind = 'number' | 'integer' | 'boolean' | 'text';
+
+/** 伙伴用途的受支持参数；`value` 的类型由 `kind` 决定。 */
+export interface ParameterView {
+  name: string;
+  kind: ParameterKind;
+  value: number | boolean | string;
+}
+
+/** 某处对连接的引用；当前只有伙伴聊天一种用途。 */
+export interface ConnectionUseView {
+  kind: 'buddy_chat';
+  buddyId: string;
+  buddyLabel: string;
+}
+
+/**
+ * 应用级连接预设的非秘密视图。连接拥有名称、协议、服务地址与地址种类，
+ * 不拥有模型和参数；`hasApiKey` 只报告本次进程是否持有凭据，永不回显正文。
+ */
+export interface ConnectionView {
+  id: string;
+  name: string;
+  protocol: string;
+  /** 保存的服务地址；完整请求路径见 `ChatUsageView.endpoint`。 */
+  endpoint: string;
+  endpointKind: EndpointKind;
+  /**
+   * 连接版本；编辑与删除必须携带发起时看到的值，绑定聊天用途时同样作为
+   * `expectedConnectionVersion` 携带。
+   */
+  version: number;
+  hasApiKey: boolean;
+  usedBy: ConnectionUseView[];
+}
+
+/** 伙伴聊天用途引用的连接来源：应用级连接，或历史内联端点。 */
+export type ChatUsageSource = 'connection' | 'inline';
+
+/**
+ * 当前伙伴的聊天用途配置（非秘密）：`endpoint` 是解析后的完整聊天请求路径，
+ * 模型与参数属于这位伙伴，不随连接共享。
+ */
+export interface ChatUsageView {
+  source: ChatUsageSource;
+  /** `source=connection` 时为连接 ID；历史内联端点为 null。 */
+  connectionId: string | null;
+  endpoint: string;
+  model: string;
+  /** 按名称有序。 */
+  parameters: ParameterView[];
+}
+
+/**
+ * 连接测试的状态。`pending` 是已受理、在途；其余是宿主实际探测的结论：
+ * `passed` 服务可达且未拒绝（带模型时模型与参数被接受）、`unauthorized` 凭据被拒、
+ * `rejected` 服务可达但拒绝请求、`server_error` 服务端出错、`unreachable` 没得到响应。
+ */
+export type ConnectionTestStatus =
+  | 'pending'
+  | 'passed'
+  | 'unauthorized'
+  | 'rejected'
+  | 'server_error'
+  | 'unreachable';
+
+/**
+ * 最近一次连接测试的非秘密结果。探测由用户显式触发，只验证已保存的连接
+ * （可选带上用途模型与参数），不带人设、记忆或会话历史，也不改变发送许可；
+ * 结果独立于聊天回复展示。`model` 为 null 表示只探测了连接本身。
+ */
+export interface ConnectionTestView {
+  connectionId: string;
+  /** 发起探测时看到的连接版本；连接变化后宿主丢弃结果。 */
+  connectionVersion: number;
+  model: string | null;
+  status: ConnectionTestStatus;
+  /** 实际收到的 HTTP 状态码；没有收到响应时为 null。 */
+  httpStatus: number | null;
+  elapsedMs: number;
+  /** 宿主给出的固定安全说明，不含响应正文或 Key。 */
+  message: string;
+}
+
 /** 受保护管理草稿的种类；`none` 只与 `dirty=false` 组合。 */
 export type ManagementDraftKind = 'none' | 'general' | 'buddy_create' | 'buddy_rename';
 
@@ -122,7 +213,9 @@ export type BuddyCommitKind =
   | 'switch_buddy'
   | 'rename_buddy'
   | 'configure_model'
-  | 'select_preset';
+  | 'select_preset'
+  | 'bind_chat_usage'
+  | 'update_connection';
 
 /**
  * 宿主在持久化及所需运行绑定实际完成后签发的最近一次成功档案回执。
@@ -193,6 +286,14 @@ export interface PrototypeSnapshot {
   notice: string | null;
   modelSettings: ModelSettingsView | null;
   persistenceEnabled: boolean;
+  /** 应用级连接目录的修订栅栏；连接命令必须携带发起时看到的值。 */
+  connectionsRevision: number;
+  /** 应用级连接目录的非秘密视图；撤权后为空。 */
+  connections: ConnectionView[];
+  /** 当前伙伴的聊天用途配置；未配置模型或撤权时为 null。 */
+  chatUsage: ChatUsageView | null;
+  /** 最近一次连接测试的结果；尚未测试、撤权或所测连接已变化时为 null。 */
+  connectionTest: ConnectionTestView | null;
   /**
    * B 伙伴注册表三元组同样是当前冻结协议的必填字段；它与 A 的三元组一起
    * 让缺字段的旧快照整份拒绝，前端不维护临时双版本兼容。

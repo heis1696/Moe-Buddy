@@ -117,6 +117,10 @@ test('discard receipt consumption is shared by events, responses, rereads, and r
     notice: null,
     modelSettings: null,
     persistenceEnabled: true,
+    connectionsRevision: 1,
+    connections: [],
+    chatUsage: null,
+    connectionTest: null,
   });
   const receipt = makeSnapshot(3, false, 1);
 

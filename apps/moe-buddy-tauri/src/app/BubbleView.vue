@@ -14,11 +14,11 @@ import { sendCommand, setDraftCommand } from '../core/protocol';
 import { themeEventCssVars } from '../core/theme';
 import {
   dispatchBubbleCommand,
+  createThemeStateReceiver,
   invokeWindowCommand,
   listenBubbleOpenEvents,
-  listenBubbleSnapshotEvents,
+  listenBubbleSnapshotInvalidations,
   listenThemeEvents,
-  pullThemeState,
   requestRawSnapshot,
 } from '../platform/tauri';
 
@@ -37,6 +37,9 @@ const busy = ref(false);
 const hint = ref<string | null>(null);
 /** 跨窗主题事件映射到本窗 `.themed` 容器的内联变量；复位值为空对象。 */
 const themeVars = ref<Record<string, string>>({});
+const themeReceiver = createThemeStateReceiver((payload) => {
+  if (payload !== null) themeVars.value = themeEventCssVars(payload);
+});
 /** 回包丢失后的保守锁：等待桌面端状态与已入库消息一致才解除，绝不重发。 */
 const unknownLatched = ref(false);
 let lastSentText: string | null = null;
@@ -46,10 +49,22 @@ let disposed = false;
 let unlisteners: Unlisten[] = [];
 /** 刷新序号：只允许最新一次请求的回包落到视图。 */
 let requestSeq = 0;
+let refreshAgain = false;
+let refreshLoop: Promise<void> | null = null;
 /** 撤权代际：收到撤权事件或回包即递增，旧代际的在途回包一律丢弃。 */
 let revokeGeneration = 0;
-/** 最新已接受的快照修订：查询回包与事件共用同一排序，旧修订一律丢弃。 */
-let latestRevision = -1;
+/** 最新已接受的呈现修订：查询回包与事件共用同一排序。 */
+let latestPresentationRevision = -1;
+let scopeGeneration = 0;
+const retainedDrafts = new Map<string, string>();
+
+interface BubbleDraftIntent {
+  scopeKey: string;
+  expectedBuddyId: string;
+  expectedBuddiesRevision: number;
+  expectedSessionId: string;
+  expectedSessionsRevision: number;
+}
 
 const messages = computed(() => view.value?.chat.recentMessages ?? []);
 const totalMessages = computed(() => view.value?.chat.totalMessages ?? 0);
@@ -99,18 +114,60 @@ function contextOf(snapshot: BubbleSnapshot) {
   };
 }
 
-function createDraftQueue(): DraftSyncQueue {
+function scopeKeyOf(snapshot: BubbleSnapshot): string {
+  return JSON.stringify([
+    snapshot.activeBuddyId,
+    snapshot.buddiesRevision,
+    snapshot.activeSessionId,
+    snapshot.sessionsRevision,
+  ]);
+}
+
+// Draft ownership survives catalogue revisions; dispatch still uses the full,
+// captured scope above and a restored draft is never automatically submitted.
+function draftOwnerKeyOf(snapshot: BubbleSnapshot): string {
+  return JSON.stringify([snapshot.activeBuddyId, snapshot.activeSessionId]);
+}
+
+function draftIntentOf(snapshot: BubbleSnapshot): BubbleDraftIntent {
+  return {
+    scopeKey: scopeKeyOf(snapshot),
+    expectedBuddyId: snapshot.activeBuddyId ?? '',
+    expectedBuddiesRevision: snapshot.buddiesRevision,
+    expectedSessionId: snapshot.activeSessionId ?? '',
+    expectedSessionsRevision: snapshot.sessionsRevision,
+  };
+}
+
+function rememberDraft(scopeKey: string, text: string): void {
+  retainedDrafts.delete(scopeKey);
+  retainedDrafts.set(scopeKey, text);
+  while (retainedDrafts.size > 4) {
+    const oldest = retainedDrafts.keys().next().value;
+    if (oldest === undefined) break;
+    retainedDrafts.delete(oldest);
+  }
+}
+
+function createDraftQueue(): DraftSyncQueue<BubbleDraftIntent> {
   return new DraftSyncQueue({
-    dispatch: (text) => {
-      const snapshot = view.value;
-      if (snapshot === null || snapshot.revoked || snapshot.activeSessionId === null) {
+    dispatch: (text, intent: BubbleDraftIntent) => {
+      if (intent.expectedBuddyId === '' || intent.expectedSessionId === '') {
         // 与主窗草稿层同构：作用域失效时本次同步不执行，队列保持未同步。
         throw new PrototypeBoundaryError(
           'bubble_scope_unavailable',
           '气泡没有可用的会话预期，草稿未同步',
         );
       }
-      return dispatchBubbleCommand(setDraftCommand(text, expectationOf(snapshot)), contextOf(snapshot));
+      const expectation = {
+        expectedSessionId: intent.expectedSessionId,
+        expectedSessionsRevision: intent.expectedSessionsRevision,
+      };
+      const context = {
+        expectedBuddyId: intent.expectedBuddyId,
+        expectedBuddiesRevision: intent.expectedBuddiesRevision,
+      };
+      return dispatchBubbleCommand(setDraftCommand(text, expectation), context);
     },
     onSettled: (_text, response, error) => {
       if (disposed) return;
@@ -129,15 +186,31 @@ let draftQueue = createDraftQueue();
 
 async function refreshSnapshot(): Promise<void> {
   requestSeq += 1;
-  const seq = requestSeq;
+  refreshAgain = true;
+  if (refreshLoop !== null) return refreshLoop;
+  const loop = (async () => {
+    while (refreshAgain && !disposed) {
+      refreshAgain = false;
+      await refreshSnapshotOnce(requestSeq);
+    }
+  })();
+  refreshLoop = loop;
+  try {
+    await loop;
+  } finally {
+    if (refreshLoop === loop) refreshLoop = null;
+  }
+}
+
+async function refreshSnapshotOnce(seq: number): Promise<void> {
   const generation = revokeGeneration;
-  const revisionAtRequest = latestRevision;
+  const revisionAtRequest = latestPresentationRevision;
   try {
     const payload = await requestRawSnapshot();
     // 序号不是最新或期间已撤权：整条丢弃，不覆盖已清空的视图。
     if (disposed || seq !== requestSeq || generation !== revokeGeneration) return;
-    // 回包与事件统一走 applySnapshot：撤权锁存与修订排序都在同一入口判定，
-    // 避免「撤权后新发起的刷新」绕过锁存把消息复活；回包只接收严格更新的修订。
+    // 回包与事件统一走 applySnapshot：撤权锁存与呈现排序都在同一入口判定，
+    // 避免「撤权后新发起的刷新」绕过锁存把消息复活。
     applySnapshot(parseFloatEnvelope(payload, parseBubbleSnapshot), true);
   } catch {
     // 旧请求失败不得抹掉期间已落地的新事件状态：没有更新修订时才回到空视图。
@@ -145,7 +218,7 @@ async function refreshSnapshot(): Promise<void> {
       !disposed &&
       seq === requestSeq &&
       generation === revokeGeneration &&
-      latestRevision === revisionAtRequest
+      latestPresentationRevision === revisionAtRequest
     ) {
       view.value = null;
     }
@@ -160,6 +233,8 @@ function enterRevocation(): void {
   unknownLatched.value = false;
   lastSentText = null;
   hint.value = null;
+  retainedDrafts.clear();
+  scopeGeneration += 1;
   draftQueue.cancel();
   draftQueue = createDraftQueue();
   if (choice.value !== null) closeChoice('dismiss');
@@ -167,14 +242,13 @@ function enterRevocation(): void {
 
 /**
  * 快照统一入口：事件与刷新回包都经此落地，撤权锁存一律在这里判定。
- * `fromRefresh` 为 true 时只接收严格更新的修订：同修订的展示态由事件负责，
- * 避免迟到的同修订回包把本地草稿等字段回退。
+ * 呈现修订跨伙伴单调，负责拒绝通知重读与显式读取之间的迟到结果。
  */
-function applySnapshot(snapshot: BubbleSnapshot | null, fromRefresh = false): void {
+function applySnapshot(snapshot: BubbleSnapshot | null, _fromRefresh = false): void {
   if (snapshot === null) return;
   // 撤权是单调锁存：撤权快照无论修订高低都落地，并递增代际让在途回包失效。
   if (snapshot.revoked) {
-    latestRevision = Math.max(latestRevision, snapshot.revision);
+    latestPresentationRevision = Math.max(latestPresentationRevision, snapshot.presentationRevision);
     view.value = snapshot;
     enterRevocation();
     return;
@@ -182,8 +256,19 @@ function applySnapshot(snapshot: BubbleSnapshot | null, fromRefresh = false): vo
   // 撤权之后任何非撤权事件或回包都不能复活消息、伙伴名或草稿。
   if (revokeGeneration > 0) return;
   // 修订单调：迟到的旧回包不得覆盖较新的事件。
-  if (fromRefresh ? snapshot.revision <= latestRevision : snapshot.revision < latestRevision) return;
-  latestRevision = snapshot.revision;
+  if (snapshot.presentationRevision <= latestPresentationRevision) return;
+  const previous = view.value;
+  const scopeChanged = previous !== null && scopeKeyOf(previous) !== scopeKeyOf(snapshot);
+  if (scopeChanged) {
+    if (localEdited) rememberDraft(draftOwnerKeyOf(previous), input.value);
+    draftQueue.cancel();
+    draftQueue = createDraftQueue();
+    scopeGeneration += 1;
+    busy.value = false;
+    unknownLatched.value = false;
+    lastSentText = null;
+  }
+  latestPresentationRevision = snapshot.presentationRevision;
   view.value = snapshot;
   if (choice.value !== null && choiceBinding !== null) {
     if (
@@ -195,7 +280,17 @@ function applySnapshot(snapshot: BubbleSnapshot | null, fromRefresh = false): vo
     }
   }
   // 未在本地编辑过时跟随桌面端草稿；发送成功后的清空也由状态事件驱动。
-  if (!localEdited && !draftQueue.hasPendingWork) {
+  if (scopeChanged) {
+    const retained = retainedDrafts.get(draftOwnerKeyOf(snapshot));
+    if (retained !== undefined) {
+      retainedDrafts.delete(draftOwnerKeyOf(snapshot));
+      input.value = retained;
+      localEdited = true;
+    } else {
+      input.value = snapshot.chat.draft;
+      localEdited = false;
+    }
+  } else if (!localEdited && !draftQueue.hasPendingWork) {
     input.value = snapshot.chat.draft;
   }
   if (
@@ -245,8 +340,11 @@ async function closeSelf(): Promise<void> {
   stopChoiceTimer();
   choice.value = null;
   // 收起前先同步草稿；同步失败保留本地文本，提示由 onSettled 给出。
+  const snapshot = view.value;
+  const intent = snapshot === null ? null : draftIntentOf(snapshot);
+  const queue = draftQueue;
   try {
-    await draftQueue.flushLatest(input.value);
+    if (intent !== null) await queue.flushLatest(input.value, intent);
   } catch {
     // 失败不阻塞收起。
   }
@@ -263,7 +361,8 @@ function onInput(event: Event): void {
   if (composing.value) return;
   input.value = target.value;
   localEdited = true;
-  draftQueue.enqueue(target.value);
+  const snapshot = view.value;
+  if (snapshot !== null && !snapshot.revoked) draftQueue.enqueue(target.value, draftIntentOf(snapshot));
 }
 
 function onCompositionStart(): void {
@@ -275,7 +374,8 @@ function onCompositionEnd(event: CompositionEvent): void {
   const target = event.target as HTMLTextAreaElement;
   input.value = target.value;
   localEdited = true;
-  draftQueue.enqueue(target.value);
+  const snapshot = view.value;
+  if (snapshot !== null && !snapshot.revoked) draftQueue.enqueue(target.value, draftIntentOf(snapshot));
 }
 
 function onKeydown(event: KeyboardEvent): void {
@@ -309,11 +409,14 @@ async function sendNow(): Promise<void> {
   if (text.length === 0 || !canSend.value) return;
   const expectation = expectationOf(snapshot);
   const context = contextOf(snapshot);
+  const intent = draftIntentOf(snapshot);
+  const sendGeneration = scopeGeneration;
   busy.value = true;
   hint.value = null;
   try {
-    const synced = await draftQueue.flushLatest(input.value);
-    if (disposed) return;
+    const queue = draftQueue;
+    const synced = await queue.flushLatest(input.value, intent);
+    if (disposed || sendGeneration !== scopeGeneration) return;
     if (!synced) {
       hint.value = '草稿尚未同步，本次发送已取消。';
       return;
@@ -323,15 +426,14 @@ async function sendNow(): Promise<void> {
     if (
       latest === null ||
       latest.revoked ||
-      latest.activeSessionId !== expectation.expectedSessionId ||
-      latest.sessionsRevision !== expectation.expectedSessionsRevision
+      scopeKeyOf(latest) !== intent.scopeKey
     ) {
       hint.value = '会话在草稿同步期间发生变化，本次发送已取消；草稿已保留。';
       return;
     }
     lastSentText = text;
     const response = await dispatchBubbleCommand(sendCommand(expectation), context);
-    if (disposed) return;
+    if (disposed || sendGeneration !== scopeGeneration) return;
     if (response.error !== null) {
       // 桌面端拒绝（关闭确认挂起、会话不匹配等）：保留文本并提示，不重发。
       hint.value = describeHostFailure('send', response.error);
@@ -341,12 +443,12 @@ async function sendNow(): Promise<void> {
     localEdited = false;
     await refreshSnapshot();
   } catch (error) {
-    if (disposed) return;
+    if (disposed || sendGeneration !== scopeGeneration) return;
     // 回包丢失＝结果未知：保守锁定，不自动重发，等待桌面端状态与回执一致。
     unknownLatched.value = true;
     hint.value = describeThrownFailure('send', error);
   } finally {
-    if (!disposed) busy.value = false;
+    if (!disposed && sendGeneration === scopeGeneration) busy.value = false;
   }
 }
 
@@ -466,23 +568,20 @@ onMounted(async () => {
     return;
   }
   unlisteners.push(unlistenOpen);
-  const unlistenSnapshot = await listenBubbleSnapshotEvents(applySnapshot);
+  const unlistenSnapshot = await listenBubbleSnapshotInvalidations(() => void refreshSnapshot());
   if (disposed) {
     await releaseListeners([unlistenSnapshot]);
     return;
   }
   unlisteners.push(unlistenSnapshot);
-  const unlistenTheme = await listenThemeEvents((payload) => {
-    // 非法负载保持上一份主题；复位值回到令牌基准。
-    if (payload !== null) themeVars.value = themeEventCssVars(payload);
-  });
+  const unlistenTheme = await listenThemeEvents(themeReceiver.onEvent);
   if (disposed) {
     await releaseListeners([unlistenTheme]);
     return;
   }
   unlisteners.push(unlistenTheme);
   // 装载晚于主窗首份上报时补拉宿主缓存的当前主题，消除订阅竞态。
-  if (!disposed) await pullThemeState();
+  if (!disposed) await themeReceiver.pull();
   // 窗口就绪后补取首次打开状态：WebView 先于首次 open 事件就绪也不丢状态。
   await refreshSnapshot();
   if (typeof window !== 'undefined') {
@@ -500,6 +599,8 @@ onBeforeUnmount(async () => {
   disposed = true;
   stopChoiceTimer();
   draftQueue.cancel();
+  retainedDrafts.clear();
+  themeReceiver.close();
   if (typeof window !== 'undefined') {
     window.removeEventListener('blur', onWindowBlur);
   }

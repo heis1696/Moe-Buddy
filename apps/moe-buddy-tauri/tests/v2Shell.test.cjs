@@ -86,7 +86,7 @@ function makeSnapshot(revision, overrides = {}) {
     chatDraft: { revision: 1, discard: null, sessions: [] },
     activePreset: '', externalTransmissionAllowed: false,
     presets: [], memories: [], diagnostics: [], notice: null,
-    modelSettings: null, persistenceEnabled: true,
+    modelSettings: null, persistenceEnabled: true, connectionsRevision: 1, connections: [], chatUsage: null, connectionTest: null,
     activeBuddyId: 'buddy-a', buddiesRevision: 2,
     activeBuddyPersona: '伙伴 A 的合成人设',
     buddyCommit: null,
@@ -342,10 +342,16 @@ test('空态不含合成数据：未开放分区统一 EmptyState，且不复制
     }
   }
   // “尚未开放”必须给出说明文字，不允许只给一个空壳标题。
-  for (const rel of ['src/app/pages/LibraryPage.vue', 'src/app/pages/StudioPage.vue']) {
+  for (const rel of ['src/app/pages/LibraryPage.vue']) {
     const template = templateOf(rel);
     assert.match(template, /尚未开放[\s\S]*?<p>/, `${rel} 的空态必须带说明正文`);
   }
+  // Studio 不再是“未开放”页：它已获得授权入口，必须准确说明独立工作台行为。
+  // 只放宽 Studio 这一页，其他未开放页与全局审计保持原样。
+  const studioTemplate = templateOf('src/app/pages/StudioPage.vue');
+  assert.match(studioTemplate, /独立窗口/, 'Studio 必须说明工作台在独立窗口打开');
+  assert.match(studioTemplate, /主窗只提供入口/, 'Studio 必须说明主窗不承载画布编辑');
+  assert.match(studioTemplate, /打开独立工作台/, 'Studio 必须提供明确的独立入口按钮');
 });
 
 test('深浅色与侧栏折叠是前端呈现行为：挂 html、跟随系统、导航不受影响', () => {

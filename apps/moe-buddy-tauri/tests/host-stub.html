@@ -60,6 +60,10 @@
           notice: null,
           modelSettings: null,
           persistenceEnabled: true,
+          connectionsRevision: 1,
+          connections: [],
+          chatUsage: null,
+          connectionTest: null,
           activeBuddyId: 'buddy-synthetic',
           buddiesRevision: 2,
           buddies: [
@@ -112,9 +116,9 @@
         }
 
         function emitSnapshot() {
-          // 宿主只把 snapshot 事件定向发送 main。
+          // The invalidation contains no business projection.
           if (windowLabel !== 'main') return;
-          emit('prototype://snapshot', envelope(null));
+          emit('prototype://snapshot', { revision: state.revision });
         }
 
         function dispatchCommand(payload) {

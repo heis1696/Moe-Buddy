@@ -24,5 +24,10 @@ moe-buddy.portable 标记使程序使用同目录 data 子目录，WebView 缓�
 打开「外观与动作」，将素材包目录（或 manifest.json）拖入素材区，选择动作、播放、暂停或卸载。
 当前素材选择不跨重启保存，重新启动后再次拖入。素材换皮不会改变伙伴身份。
 
+许可
+THIRD-PARTY-LICENSES.txt 列出随程序分发的 Rust 运行时库与两个前端生产依赖的许可、版权原文和 MPL-2.0 源码获取地址。
+LICENSE.infinite-canvas.txt 是工作台上游画布的 MIT 许可原文。
+Microsoft Edge WebView2 Runtime 需单独安装，不随本包分发；其条款由 Microsoft 提供。
+
 这是工程测试版：真实模型服务、IME、多屏/混合 DPI、实际掉电等尚未完成专项验收。
-BUILD-INFO.json 记录构建信息；ZIP 旁的 .sha256 文件用于核对下载完整性。
+BUILD-INFO.json 记录构建信息与第三方组件统计；ZIP 旁的 .sha256 文件用于核对下载完整性。

@@ -14,13 +14,7 @@ import {
   type ModelFormState,
 } from '../../core/modelConfig';
 import { describeThrownFailure } from '../../core/failure';
-import { selectPresetCommand } from '../../core/protocol';
-import {
-  buildPresetCatalog,
-  recordPresetBinding,
-  type PresetBindingObservation,
-  type PresetCatalog,
-} from '../../core/presetCatalog';
+import { selectPresetCommand, type DispatchCommand } from '../../core/protocol';
 import {
   displayActivePreset,
   displayModelSettings,
@@ -30,14 +24,18 @@ import { dispatchPrototype } from '../../platform/tauri';
 import type {
   ModelSettingsView,
   PresetView,
+  PrototypeError,
   PrototypeSnapshot,
 } from '../../core/types';
-import type { MainViewLink } from './kernel';
+import type { MainViewLink, PanelCommitIntent } from './kernel';
 
 /**
- * 模型配置层：端点/模型/人设/外传/Key 的原子表单、保存意图与回执消费。
- * configure_model 仍是单条原子命令；表单交互代际与管理版本对齐语义不变。
- * 表单只在「伙伴 · 能力」页编辑；「设置 › API 预设」只读展示预设目录与绑定。
+ * 模型配置层：历史内联端点的端点/模型/人设/外传/Key 原子表单、保存意图与回执
+ * 消费。configure_model 仍是单条原子命令；表单交互代际与管理版本对齐语义不变。
+ *
+ * 自应用级连接接入后，伙伴的常规配置在 useChatUsage 里绑定连接；内联表单只服务
+ * 尚未改用连接的伙伴。两者共用本层的提交骨架与回执账本：同一面板里同一时刻
+ * 只有一份保存意图在等回执。
  */
 export function useModelConfig(link: MainViewLink): void {
   const modelForm = reactive<ModelFormState>(modelFormFromSettings(null));
@@ -46,36 +44,6 @@ export function useModelConfig(link: MainViewLink): void {
   const modelSettings = computed(() => displayModelSettings(link.snapshot.value));
   const presets = computed(() => displayPresets(link.snapshot.value));
   const activePreset = computed(() => displayActivePreset(link.snapshot.value));
-
-  /**
-   * 本次进程观察到的其他伙伴绑定：宿主只返回活动伙伴的 activePreset，切换过的
-   * 伙伴由快照观察累积；撤权重读时清空，不让旧缓存冒充权威。
-   */
-  const presetBindingObservations = ref<PresetBindingObservation>({});
-  const presetCatalog = computed<PresetCatalog>(() =>
-    buildPresetCatalog(
-      presets.value,
-      link.buddies.value,
-      link.activeBuddyId.value,
-      activePreset.value,
-      modelSettings.value,
-      presetBindingObservations.value,
-    ),
-  );
-
-  function observePresetBindings(current: PrototypeSnapshot | null): void {
-    if (current === null || current.revoked) return;
-    const next = recordPresetBinding(
-      presetBindingObservations.value,
-      current.activeBuddyId,
-      current.activePreset,
-    );
-    if (next !== presetBindingObservations.value) presetBindingObservations.value = next;
-  }
-
-  function clearPresetBindings(): void {
-    presetBindingObservations.value = {};
-  }
 
   const modelChangeHint = computed(() => {
     if (!endpointOrModelChanged(modelSettings.value, modelForm)) return null;
@@ -90,31 +58,35 @@ export function useModelConfig(link: MainViewLink): void {
     modelFormDirty(modelSettings.value, modelForm, link.activeBuddyPersona.value),
   );
 
-  /**
-   * 本次显式模型保存发起时捕获的完整证据。只有匹配的 buddyCommit 才能消费它：
-   * 事件先到、回复先到或回复丢失后重读都走同一份证据；新编辑或无关迟到结果
-   * 只结束本次意图，不清当前表单。
-   */
-  interface ModelCommitIntent {
-    kind: 'configure_model';
-    fromBuddyId: string;
-    fromRevision: number;
-    managementVersion: number;
-    interaction: number;
-    applied: boolean;
-  }
-  let modelCommitIntent: ModelCommitIntent | null = null;
+  /** presets 面板当前等待回执的保存意图；内联配置与连接用途共用这一个位置。 */
+  let panelCommit: PanelCommitIntent | null = null;
 
-  /** 撤权清场时丢弃未结算的模型保存意图；不改变当前表单内容。 */
+  function setPanelCommit(intent: PanelCommitIntent): void {
+    panelCommit = intent;
+  }
+
+  function panelCommitIs(intent: PanelCommitIntent): boolean {
+    return panelCommit === intent;
+  }
+
+  function clearPanelCommit(intent: PanelCommitIntent): void {
+    if (panelCommit === intent) panelCommit = null;
+  }
+
+  /** 撤权清场时丢弃未结算的保存意图；不改变当前表单内容。 */
   function resetModelCommitIntent(): void {
-    modelCommitIntent = null;
+    panelCommit = null;
   }
 
   function syncModelForm(force: boolean): void {
     const settings = modelSettings.value;
-    if (!force && modelFormDirty(settings, modelForm, link.activeBuddyPersona.value)) return;
     if (force) link.modelInteractionGeneration += 1;
-    Object.assign(modelForm, modelFormFromSettings(settings, link.activeBuddyPersona.value));
+    // 已引用连接的伙伴不再提供内联表单，这份隐藏的草稿始终跟随基线：连接改址会
+    // 推进宿主的模型设置，不能让它在那一刻被误判为未保存编辑而锁住整个面板。
+    if (force || link.usageBound.value || !modelFormDirty(settings, modelForm, link.activeBuddyPersona.value)) {
+      Object.assign(modelForm, modelFormFromSettings(settings, link.activeBuddyPersona.value));
+    }
+    link.syncUsageForm(force);
   }
 
   /** 管理交互代际与面板、伙伴作用域代际都未变时，本次交互仍有效。 */
@@ -133,7 +105,18 @@ export function useModelConfig(link: MainViewLink): void {
   }
 
   /**
-   * 消费与本次显式模型保存精确匹配的成功回执：
+   * 表单回到宿主基线不是新编辑：先在本地基线中消费已提交版本，再按需同步 clean。
+   * 内联配置与连接用途的成功回执都经这里收口退出保护。
+   */
+  function settleManagementDraftAfterApply(current: PrototypeSnapshot): void {
+    link.lastManagementDraftSignal = link.managementDraftSignal.value;
+    if (current.managementDraft.dirty || link.managementDraftSync.dirty) {
+      link.managementDraftSync.record(false, 'none', link.buddyTarget);
+    }
+  }
+
+  /**
+   * 消费与本次显式保存精确匹配的成功回执：
    * - 动作、发起伙伴/修订与管理版本必须完全一致；
    * - 当前快照必须已经处于回执指定的新 context（同一伙伴、buddiesRevision 到达
    *   toRevision），避免无关迟到回执或后续动作被当成这次保存；
@@ -143,17 +126,17 @@ export function useModelConfig(link: MainViewLink): void {
    *   带来的同一回执也能收口 Unknown。
    */
   function consumeCommittedModelApply(current: PrototypeSnapshot | null): void {
-    const intent = modelCommitIntent;
+    const intent = panelCommit;
     if (intent === null || intent.applied || current === null || current.revoked) return;
     const receipt = current.buddyCommit;
     if (!buddyCommitMatchesIntent(intent, receipt)) return;
     // 证据只消费一次；即使当前编辑已更新，也不能让同一回执以后再次清稿。
     intent.applied = true;
-    modelCommitIntent = null;
+    if (panelCommit === intent) panelCommit = null;
 
     // 该回执证明本次保存已完成，先按发起伙伴收口对应 Unknown。
-    if (link.unconfirmedOperation === 'model') {
-      link.commandLock.confirmScoped('model', intent.fromBuddyId, null);
+    if (link.unconfirmedOperation === intent.operation) {
+      link.commandLock.confirmScoped(intent.operation, intent.fromBuddyId, null);
       if (!link.commandLock.locked) link.unconfirmedOperation = null;
       link.syncCommandUnconfirmed();
     }
@@ -172,16 +155,25 @@ export function useModelConfig(link: MainViewLink): void {
     // 发起后出现新编辑：旧保存已成功，但更新编辑仍受退出保护，不能被清掉。
     if (link.modelInteractionGeneration !== intent.interaction) return;
 
+    if (intent.kind === 'bind_chat_usage') {
+      // 绑定成功后这位伙伴不再使用内联端点：隐藏的内联表单直接回到新的配置基线，
+      // 不让它在配置出现或变化时被误判为未保存编辑。用途表单归 useChatUsage。
+      Object.assign(
+        modelForm,
+        modelFormFromSettings(displayModelSettings(current), current.activeBuddyPersona),
+      );
+      link.settleUsageCommit(current);
+      return;
+    }
     Object.assign(
       modelForm,
       modelFormAfterApply(displayModelSettings(current), current.activeBuddyPersona),
     );
+    // 内联配置可能更新伙伴人设：隐藏的连接用途表单同步到新基线，避免在收口管理稿
+    // 与离开能力页时被旧人设误判为未保存编辑。
+    link.syncUsageBaseline(current);
     modelApplyNotice.value = '模型配置已应用。';
-    // 表单回到宿主基线不是新编辑；先在本地基线中消费已提交版本，再同步 clean。
-    link.lastManagementDraftSignal = link.managementDraftSignal.value;
-    if (current.managementDraft.dirty || link.managementDraftSync.dirty) {
-      link.managementDraftSync.record(false, 'none', link.buddyTarget);
-    }
+    settleManagementDraftAfterApply(current);
   }
 
   function onModelIdentityInput(): void {
@@ -208,21 +200,25 @@ export function useModelConfig(link: MainViewLink): void {
     modelApplyNotice.value = null;
   }
 
-  async function applyModelSettings(): Promise<void> {
-    if (!link.canMutate.value) return;
-    const built = buildConfigureModelCommand(modelSettings.value, modelForm);
-    if (!built.ok) {
-      modelApplyNotice.value = built.message;
-      return;
-    }
+  /**
+   * presets 面板原子保存的提交骨架：先同步管理稿并等待确认，再逐项复验交互代际、
+   * 作用域与伙伴上下文，最后派发一条命令。命令内容（含连接版本）在点击那一刻
+   * 固定；等待期间出现新编辑就取消本次提交，不拿等待后取得的版本给旧正文签收。
+   */
+  async function commitPanelSave(request: {
+    intent: Pick<PanelCommitIntent, 'kind' | 'operation'>;
+    command: DispatchCommand;
+    onAborted: (message: string) => void;
+    /** 明确未执行时把宿主原因交回表单；输入一律保留，由用户决定修改、重试或放弃。 */
+    onRejected?: (error: PrototypeError) => void;
+  }): Promise<void> {
     const capturedBuddy = buddyExpectationOf(link.snapshots.current);
     const capturedScopeGeneration = link.buddyScopeGeneration;
     link.panelBusy.value = true;
     link.modelInteractionGeneration += 1;
     const interaction = link.modelInteractionGeneration;
-    modelApplyNotice.value = null;
     link.clearError();
-    let commit: ModelCommitIntent | null = null;
+    let intent: PanelCommitIntent | null = null;
     try {
       // 提交前把当前表单对应的 dirty/种类精确同步到宿主，并等待确认；回执中的
       // managementVersion 才能与本次发起证据严格对上。显式点击保存即使表单
@@ -230,15 +226,13 @@ export function useModelConfig(link: MainViewLink): void {
       const desired = link.managementDraftIntent.value;
       if (desired.dirty && (!link.managementDraftSync.dirty || link.managementDraftSync.kind !== desired.kind)) {
         if (!link.managementDraftSync.record(desired.dirty, desired.kind, link.buddyTarget)) {
-          modelApplyNotice.value = '管理编辑版本已达到上限，本次保存未派发。';
+          request.onAborted('管理编辑版本已达到上限，本次保存未派发。');
           return;
         }
         link.lastManagementDraftSignal = link.managementDraftSignal.value;
       }
       if (!(await link.managementDraftSync.flush())) {
-        if (!link.disposed) {
-          modelApplyNotice.value = '管理编辑状态尚未同步，本次保存未派发。';
-        }
+        if (!link.disposed) request.onAborted('管理编辑状态尚未同步，本次保存未派发。');
         return;
       }
       if (link.disposed) return;
@@ -248,49 +242,67 @@ export function useModelConfig(link: MainViewLink): void {
         !buddyExpectationMatches(buddyExpectationOf(link.snapshots.current), capturedBuddy) ||
         link.activePanel.value !== 'presets'
       ) {
-        modelApplyNotice.value = '表单或伙伴上下文在准备保存期间发生变化；请重新点击应用配置。';
+        request.onAborted('表单或伙伴上下文在准备保存期间发生变化；请重新点击保存。');
         return;
       }
-      commit = {
-        kind: 'configure_model',
+      intent = {
+        ...request.intent,
         fromBuddyId: capturedBuddy.expectedBuddyId,
         fromRevision: capturedBuddy.expectedBuddiesRevision,
         managementVersion: link.managementDraftSync.version,
         interaction,
         applied: false,
       };
-      modelCommitIntent = commit;
-      const response = await dispatchPrototype(built.command, capturedBuddy);
+      panelCommit = intent;
+      const response = await dispatchPrototype(request.command, capturedBuddy);
       if (link.disposed) return;
-      const update = link.applyResponse(response, 'model', null, capturedBuddy.expectedBuddyId);
+      const update = link.applyResponse(response, request.intent.operation, null, capturedBuddy.expectedBuddyId);
       // 明确未执行/已结算的失败不可能再产生匹配成功回执；保留 Unknown 供重读收口。
       if (
         update.kind === 'failure' &&
         !update.stale &&
         update.error.disposition !== 'unknown' &&
-        modelCommitIntent === commit
+        panelCommit === intent
       ) {
-        modelCommitIntent = null;
+        panelCommit = null;
+        request.onRejected?.(update.error);
       }
     } catch (error) {
       if (!link.disposed) {
-        if (commit !== null && commit.applied) {
+        if (intent !== null && intent.applied) {
           // 事件或匹配回执已经证明本次保存完成；IPC 回复丢失不再是未知。
           return;
         }
         if (!link.revoked.value) {
           link.markCommandUnknown(
-            'model',
+            request.intent.operation,
             'ipc_reply_lost',
             null,
             capturedBuddy.expectedBuddyId,
           );
-          link.setError(describeThrownFailure('model', error), null);
+          link.setError(describeThrownFailure(request.intent.operation, error), null);
         }
       }
     } finally {
       if (!link.disposed) link.panelBusy.value = false;
     }
+  }
+
+  async function applyModelSettings(): Promise<void> {
+    if (!link.canMutate.value) return;
+    const built = buildConfigureModelCommand(modelSettings.value, modelForm);
+    if (!built.ok) {
+      modelApplyNotice.value = built.message;
+      return;
+    }
+    modelApplyNotice.value = null;
+    await commitPanelSave({
+      intent: { kind: 'configure_model', operation: 'model' },
+      command: built.command,
+      onAborted: (message) => {
+        if (!link.disposed) modelApplyNotice.value = message;
+      },
+    });
   }
 
   async function selectPreset(preset: PresetView): Promise<void> {
@@ -362,16 +374,17 @@ export function useModelConfig(link: MainViewLink): void {
     modelSettings,
     presets,
     activePreset,
-    presetCatalog,
-    presetBindingObservations,
-    observePresetBindings,
-    clearPresetBindings,
     modelChangeHint,
     modelPanelDirty,
     modelApplyNotice,
     syncModelForm,
     consumeCommittedModelApply,
+    settleManagementDraftAfterApply,
+    setPanelCommit,
+    panelCommitIs,
+    clearPanelCommit,
     resetModelCommitIntent,
+    commitPanelSave,
     applyModelSettings,
     selectPreset,
     onModelIdentityInput,

@@ -9,11 +9,12 @@
   "app": {
     "withGlobalTauri": false,
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: data:; connect-src ipc: http://ipc.localhost"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: data: blob:; media-src 'self' asset: data: blob:; frame-src 'self'; connect-src ipc: http://ipc.localhost"
     },
     "windows": [
       { "label": "main", "title": "Moe Buddy", "width": 960, "height": 720, "visible": true, "resizable": true },
       { "label": "pet", "title": "Moe Buddy Pet", "width": 320, "height": 320, "visible": true, "decorations": false, "transparent": true, "alwaysOnTop": true, "skipTaskbar": true, "shadow": false },
+      { "label": "workbench", "title": "Moe Buddy Animation Studio", "width": 1280, "height": 820, "visible": false, "resizable": true },
       {
         "label": "bubble",
         "title": "Moe Buddy 快捷聊天",

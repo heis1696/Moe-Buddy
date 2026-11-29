@@ -48,9 +48,87 @@ pub(super) struct Snapshot {
     pub model_settings: Option<ModelSettingsView>,
     #[serde(rename = "persistenceEnabled")]
     pub persistence_enabled: bool,
+    /// 应用级连接目录的修订栅栏；连接命令必须携带发起时的值。
+    #[serde(rename = "connectionsRevision")]
+    pub connections_revision: u64,
+    /// 应用级连接目录的非秘密视图；撤权后为空。
+    pub connections: Vec<ConnectionView>,
+    /// 当前伙伴的聊天用途配置；未配置模型或撤权时为 null。
+    #[serde(rename = "chatUsage")]
+    pub chat_usage: Option<ChatUsageView>,
+    /// 最近一次连接测试的宿主视图；无在途探测且无已发布结果时为 null。
+    #[serde(rename = "connectionTest")]
+    pub connection_test: Option<ConnectionTestView>,
+}
+
+/// 一次连接测试的宿主视图：状态、收到的 HTTP 状态码与耗时。不含响应正文、
+/// 凭据或除固定安全说明之外的任何服务返回内容。
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ConnectionTestView {
+    pub connection_id: String,
+    /// 受理时复验通过的连接版本；回执按同一版本发布。
+    pub connection_version: u64,
+    /// 用途模型；null 表示只探测连接本身。
+    pub model: Option<String>,
+    /// `pending | passed | unauthorized | rejected | server_error | unreachable`。
+    pub status: String,
+    pub http_status: Option<u16>,
+    pub elapsed_ms: u64,
+    /// 宿主给出的固定安全中文说明。
+    pub message: String,
+}
+
+/// 应用级连接预设的非秘密视图。`hasApiKey` 只报告本次进程是否持有凭据，
+/// 永不回显正文；`usedBy` 列出引用该连接的全部用途。
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ConnectionView {
+    pub id: String,
+    pub name: String,
+    pub protocol: String,
+    /// 保存的服务地址；完整请求路径见 [`ChatUsageView::endpoint`]。
+    pub endpoint: String,
+    /// `complete`（历史完整端点，原样发送）或 `service_root`（按协议解析路径）。
+    pub endpoint_kind: String,
+    pub version: u64,
+    pub has_api_key: bool,
+    pub used_by: Vec<ConnectionUseView>,
 }
 
 #[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ConnectionUseView {
+    /// 用途种类；当前只有 `buddy_chat`。
+    pub kind: String,
+    pub buddy_id: String,
+    pub buddy_label: String,
+}
+
+/// 伙伴聊天用途的非秘密配置：`source` 为 `connection`（引用连接）或
+/// `inline`（历史内联端点）。`endpoint` 是解析后的完整聊天请求路径。
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ChatUsageView {
+    pub source: String,
+    pub connection_id: Option<String>,
+    pub endpoint: String,
+    pub model: String,
+    /// 按名称有序的受支持参数。
+    pub parameters: Vec<ParameterView>,
+}
+
+/// 参数的线格式：`kind` 为 `number | integer | boolean | text`。整数以十进制
+/// 字符串表示，避免超出 JavaScript 安全整数范围时丢失精度。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct ParameterView {
+    pub name: String,
+    pub kind: String,
+    pub value: serde_json::Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct BuddyCommitView {
     pub kind: String,
@@ -187,7 +265,7 @@ pub(super) struct MessageView {
     pub text: String,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Serialize)]
 pub(super) struct Failure {
     pub code: String,
     pub message: String,
@@ -200,8 +278,6 @@ pub(super) struct DispatchResult {
     pub error: Option<Failure>,
 }
 
-/// `prototype_snapshot` 的按窗口返回：同一个 `{snapshot, error}` 信封内，
-/// main 拿完整快照，bubble/menu 只拿宿主在返回前过滤出的受限视图。
 #[derive(Clone, Serialize)]
 #[serde(untagged)]
 pub(super) enum SnapshotEnvelope {
@@ -211,23 +287,24 @@ pub(super) enum SnapshotEnvelope {
 }
 
 #[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct BubbleSnapshotResult {
     pub snapshot: Option<BubbleSnapshotView>,
     pub error: Option<Failure>,
 }
 
 #[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct MenuSnapshotResult {
     pub snapshot: Option<MenuSnapshotView>,
     pub error: Option<Failure>,
 }
 
-/// 气泡窗的受限快照：只含当前会话聊天所需的最小状态，携带派发回执所需的
-/// 伙伴与会话预期；不含记忆、诊断、会话目录正文、管理稿或模型配置。
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct BubbleSnapshotView {
     pub revision: u64,
+    pub presentation_revision: u64,
     pub mode: String,
     pub revoked: bool,
     pub notice: Option<String>,
@@ -241,7 +318,6 @@ pub(super) struct BubbleSnapshotView {
     pub chat: BubbleChatView,
 }
 
-/// 气泡聊天投影：权威草稿正文、最近 3 条消息、消息总数与当前聊天状态。
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct BubbleChatView {
@@ -252,12 +328,11 @@ pub(super) struct BubbleChatView {
     pub total_messages: usize,
 }
 
-/// 菜单窗的受限快照：只含状态头、预设摘要与派发素材播放所需的伙伴预期；
-/// 不含聊天、会话、记忆、诊断或模型配置。
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct MenuSnapshotView {
     pub revision: u64,
+    pub presentation_revision: u64,
     pub revoked: bool,
     pub notice: Option<String>,
     pub buddy_label: Option<String>,

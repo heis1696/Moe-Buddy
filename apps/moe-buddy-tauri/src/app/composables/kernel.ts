@@ -3,6 +3,8 @@ import type {
   BuddyDraftDiscardWatermarks,
   BuddySessionDrafts,
 } from '../../core/buddy';
+import type { ChatUsageFormState, UsageConnectionState, UsagePreviousTest } from '../../core/chatUsageForm';
+import type { ConnectionFormState } from '../../core/connectionForm';
 import type { DraftSyncQueue } from '../../core/draftSync';
 import type { ManagementDraftSync } from '../../core/managementDraftSync';
 import type { Operation } from '../../core/failure';
@@ -12,15 +14,24 @@ import type { PanelTarget } from '../../core/panelGuard';
 import type { ModelFormState } from '../../core/modelConfig';
 import type { MemoryDeleteArm, MemoryEditState } from '../../core/memoryEditor';
 import type { DiagnosticsFeedFollow } from '../../core/diagnosticsFeed';
-import type { DispatchCommand } from '../../core/protocol';
+import type {
+  ConnectionTarget,
+  ConnectionTestFields,
+  DispatchCommand,
+} from '../../core/protocol';
 import type { PageId } from '../pages/registry';
+import type { UsageEditorMode } from './useChatUsage';
 import type {
   BuddyExpectation,
   BuddyView,
+  ChatUsageView,
+  ConnectionTestView,
+  ConnectionView,
   ManagementExitView,
   MemoryView,
   ModelSettingsView,
   PresetView,
+  PrototypeError,
   PrototypeSnapshot,
   SessionExpectation,
   SnapshotResponse,
@@ -31,6 +42,21 @@ export interface SessionDraftCapture {
   expectedSessionId: string | null;
   expectedSessionsRevision: number;
   draftEditGeneration: number;
+}
+
+/**
+ * presets 面板两条原子保存（内联配置与连接用途）共用的提交意图。只有动作、发起
+ * 伙伴/修订与管理版本完全一致的 buddyCommit 才能消费它；事件先到、回复先到或
+ * 回复丢失后重读都走同一份证据。
+ */
+export interface PanelCommitIntent {
+  kind: 'configure_model' | 'bind_chat_usage';
+  operation: Operation;
+  fromBuddyId: string;
+  fromRevision: number;
+  managementVersion: number;
+  interaction: number;
+  applied: boolean;
 }
 
 /**
@@ -205,27 +231,119 @@ export interface MainViewLink {
   modelSettings: Readonly<Ref<ModelSettingsView | null>>;
   presets: Readonly<Ref<PresetView[]>>;
   activePreset: Readonly<Ref<string>>;
-  /** 只读预设目录：类型、Key 状态、高级参数说明与伙伴绑定。 */
-  presetCatalog: Readonly<Ref<import('../../core/presetCatalog').PresetCatalog>>;
-  /** 本次进程观察到的其他伙伴绑定（活动伙伴始终以宿主快照为准）。 */
-  presetBindingObservations: Readonly<
-    Ref<import('../../core/presetCatalog').PresetBindingObservation>
-  >;
-  observePresetBindings: (current: PrototypeSnapshot | null) => void;
-  clearPresetBindings: () => void;
   modelPanelDirty: Readonly<Ref<boolean>>;
   modelChangeHint: Readonly<Ref<string | null>>;
   modelApplyNotice: Ref<string | null>;
+  /** 内联表单与连接用途表单一起跟随宿主基线；有未保存编辑的表单保留草稿。 */
   syncModelForm: (force: boolean) => void;
   consumeCommittedModelApply: (current: PrototypeSnapshot | null) => void;
-  /** 撤权清场时丢弃未结算的模型保存意图。 */
+  /** 表单回到宿主基线后消费已提交的管理稿版本并按需同步 clean。 */
+  settleManagementDraftAfterApply: (current: PrototypeSnapshot) => void;
+  /** 撤权清场时丢弃未结算的保存意图。 */
   resetModelCommitIntent: () => void;
+  setPanelCommit: (intent: PanelCommitIntent) => void;
+  panelCommitIs: (intent: PanelCommitIntent) => boolean;
+  clearPanelCommit: (intent: PanelCommitIntent) => void;
+  /**
+   * presets 面板原子保存的提交骨架：同步管理稿、复验交互代际与伙伴上下文，
+   * 再派发一条命令。`onAborted` 在未派发时收下原因，`onRejected` 在宿主明确
+   * 未执行时收下错误；两种情况都不改动表单输入。
+   */
+  commitPanelSave: (request: {
+    intent: Pick<PanelCommitIntent, 'kind' | 'operation'>;
+    command: DispatchCommand;
+    onAborted: (message: string) => void;
+    onRejected?: (error: PrototypeError) => void;
+  }) => Promise<void>;
   applyModelSettings: () => Promise<void>;
   selectPreset: (preset: PresetView) => Promise<void>;
   onModelIdentityInput: () => void;
   onTransmissionChange: () => void;
   noteModelInteraction: () => void;
   resetModelForm: () => void;
+
+  /** ---- 应用连接层（useConnections） ---- */
+  connectionForm: ConnectionFormState;
+  connectionEditorOpen: Ref<boolean>;
+  connectionError: Ref<string | null>;
+  /** 待确认删除的连接 ID；再次点击才派发删除。 */
+  connectionDeleteArm: Ref<string | null>;
+  connections: Readonly<Ref<ConnectionView[]>>;
+  connectionsRevision: Readonly<Ref<number>>;
+  connectionPanelDirty: Readonly<Ref<boolean>>;
+  /** 暂存区版本：切换编辑对象留下的未保存草稿也计入管理编辑信号。 */
+  connectionDraftRevision: Readonly<Ref<number>>;
+  /** 某条连接是否有暂存的未保存草稿（切换编辑对象时保留下来）。 */
+  hasConnectionDraft: (connectionId: string) => boolean;
+  /** 最近一次连接测试；撤权或尚未测试时为 null。 */
+  connectionTest: Readonly<Ref<ConnectionTestView | null>>;
+  /** 同一进程只有一个在途连接测试。 */
+  connectionTestPending: Readonly<Ref<boolean>>;
+  discardConnectionDrafts: () => void;
+  openConnectionCreate: () => void;
+  openConnectionEdit: (connection: ConnectionView) => void;
+  cancelConnectionEdit: () => void;
+  saveConnection: () => Promise<void>;
+  requestDeleteConnection: (connection: ConnectionView) => void;
+  cancelDeleteConnection: () => void;
+  confirmDeleteConnection: (connection: ConnectionView) => Promise<void>;
+  /** 发起一次连接测试；被跳过或调用失败时返回 null，否则返回宿主的回执结果。 */
+  testConnection: (
+    target: ConnectionTarget,
+    fields: ConnectionTestFields,
+  ) => Promise<SnapshotUpdate | null>;
+  testSavedConnection: (connection: ConnectionView) => Promise<SnapshotUpdate | null>;
+
+  /** ---- 聊天用途层（useChatUsage） ---- */
+  usageForm: ChatUsageFormState;
+  usageEditorMode: Ref<UsageEditorMode>;
+  usageNotice: Ref<string | null>;
+  usageError: Ref<string | null>;
+  usagePasteOpen: Ref<boolean>;
+  usagePasteText: Ref<string>;
+  usagePasteError: Ref<string | null>;
+  usageCopyOpen: Ref<boolean>;
+  usageCopyText: Ref<string>;
+  usageCopyState: Ref<'idle' | 'copied' | 'manual'>;
+  chatUsage: Readonly<Ref<ChatUsageView | null>>;
+  /** 当前伙伴的聊天用途已绑定应用级连接。 */
+  usageBound: Readonly<Ref<boolean>>;
+  boundConnection: Readonly<Ref<ConnectionView | null>>;
+  /** 聊天页展示的已保存用途摘要；未绑定连接时为 null。 */
+  boundUsageSummary: Readonly<Ref<{
+    connectionName: string;
+    model: string;
+    parametersText: string;
+  } | null>>;
+  usagePanelDirty: Readonly<Ref<boolean>>;
+  usageConnection: Readonly<Ref<UsageConnectionState>>;
+  /** 表单这份用途与当前伙伴已保存用途各自的测试结论：与探测时的内容逐项一致才算。 */
+  usageFormTest: Readonly<Ref<ConnectionTestView | null>>;
+  boundUsageTest: Readonly<Ref<ConnectionTestView | null>>;
+  /** 同一条连接的草稿在测试之后改过：最近一次探测只作为「上一次测试」展示。 */
+  usagePreviousTest: Readonly<Ref<UsagePreviousTest | null>>;
+  syncUsageForm: (force: boolean) => void;
+  /** 用指定权威快照刷新隐藏的用途表单基线，不改变当前编辑方式或探测记录。 */
+  syncUsageBaseline: (current: PrototypeSnapshot) => void;
+  resetUsageDrafts: () => void;
+  resetUsageForm: () => void;
+  setUsageEditorMode: (mode: UsageEditorMode) => void;
+  selectUsageConnection: (connectionId: string) => void;
+  reselectUsageConnection: () => void;
+  onUsageModelInput: () => void;
+  toggleUsageTransmission: () => void;
+  noteUsageInteraction: () => void;
+  applyChatUsage: () => Promise<void>;
+  /** 连接用途的成功回执已对齐：表单回到新基线并退出保护。 */
+  settleUsageCommit: (current: PrototypeSnapshot) => void;
+  openUsagePaste: () => void;
+  cancelUsagePaste: () => void;
+  loadUsagePaste: () => void;
+  openUsageCopy: () => void;
+  cancelUsageCopy: () => void;
+  copyUsageText: () => Promise<void>;
+  testUsageForm: () => Promise<void>;
+  testBoundUsage: () => Promise<void>;
 
   /** ---- 记忆面板层（useMemoryPanel） ---- */
   memoryQuery: Ref<string>;
@@ -304,11 +422,16 @@ export interface MainViewLink {
   confirmArchiveSession: () => Promise<void>;
 
   /** ---- MainView 提供的编排回调（组装后回填） ---- */
+  /**
+   * `source` 区分命令回包、显式重读与自动通知：通知只同步状态，不清除或
+   * 覆盖命令错误；显式重读与命令回执才拥有错误收口权。
+   */
   applyResponse: (
     response: SnapshotResponse,
     operation: Operation,
     capturedSessionId?: string | null,
     capturedBuddyId?: string,
+    source?: 'command' | 'refresh' | 'notification',
   ) => SnapshotUpdate;
   resetSensitiveForRevoke: () => void;
   discardPanelDrafts: () => void;

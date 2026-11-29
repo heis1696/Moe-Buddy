@@ -135,7 +135,7 @@ try {
         @{ ok = $false; error = 'main window not found' } | ConvertTo-Json -Compress
         exit 1
       }
-      # WM_CLOSE 走真实原生关窗事件；不绕过宿主 CloseRequested 协调。
+      # Post native WM_CLOSE so the host CloseRequested coordination runs.
       $posted = [MoeNativeWindow]::PostMessageW([IntPtr]$handle.ToInt64(), 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
       $err = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
       if (-not $posted) {
@@ -173,7 +173,7 @@ try {
       @{ ok = $true; handle = $tray.ToInt64() } | ConvertTo-Json -Compress
     }
     'process-info' {
-      # 清理前核对 PID 对应的可执行文件与命令行，避免误伤其他进程。
+      # Verify PID executable path and command line before cleanup so unrelated processes are never touched.
       $process = Get-CimInstance Win32_Process -Filter "ProcessId=$RootPid" -ErrorAction Stop
       if ($null -eq $process) {
         @{ ok = $false; error = 'process not found'; pid = $RootPid } | ConvertTo-Json -Compress
@@ -209,8 +209,8 @@ try {
         @{ ok = $false; error = 'tray window not found' } | ConvertTo-Json -Compress
         exit 1
       }
-      # WM_COMMAND 的最小 16 位是菜单项 ID；这是托盘原生菜单事件路径。
-      # 显式归一化为 IntPtr，避免脚本作用域包装对象影响 P/Invoke 参数封送。
+      # Low 16 bits of WM_COMMAND carry the menu item ID; this is the native tray menu event path.
+      # Explicitly normalize to IntPtr so script-scope wrappers do not affect P/Invoke marshaling.
       $tray = [IntPtr]$tray.ToInt64()
       $posted = [MoeNativeWindow]::PostMessageW($tray, 0x0111, [IntPtr]$MenuId, [IntPtr]::Zero)
       @{ ok = [bool]$posted; handle = $tray.ToInt64(); menuId = $MenuId } | ConvertTo-Json -Compress

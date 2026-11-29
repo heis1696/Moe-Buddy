@@ -1,6 +1,6 @@
 import type { SnapshotResponse } from './types';
 
-export type DraftDispatch = (text: string) => Promise<SnapshotResponse>;
+export type DraftDispatch<TIntent = void> = (text: string, intent: TIntent) => Promise<SnapshotResponse>;
 
 export type DraftSettledHandler = (
   text: string,
@@ -8,8 +8,8 @@ export type DraftSettledHandler = (
   error: unknown,
 ) => void;
 
-export interface DraftSyncOptions {
-  dispatch: DraftDispatch;
+export interface DraftSyncOptions<TIntent = void> {
+  dispatch: DraftDispatch<TIntent>;
   onSettled?: DraftSettledHandler;
 }
 
@@ -19,11 +19,11 @@ export interface DraftSyncOptions {
  * - 请求失败后不自动重试同一文本，等待下一次显式 flush/enqueue；
  * - 撤权或卸载时可丢弃尚未发出的草稿（discardPending/cancel）。
  */
-export class DraftSyncQueue {
-  private readonly dispatchDraft: DraftDispatch;
+export class DraftSyncQueue<TIntent = void> {
+  private readonly dispatchDraft: DraftDispatch<TIntent>;
   private readonly onSettled: DraftSettledHandler | undefined;
-  private pending: string | null = null;
-  private inFlight: string | null = null;
+  private pending: { text: string; intent: TIntent } | null = null;
+  private inFlight: { text: string; intent: TIntent } | null = null;
   private desired: string | null = null;
   private confirmed: string | null = null;
   private healthy = true;
@@ -31,7 +31,7 @@ export class DraftSyncQueue {
   private pumping = false;
   private waiters: Array<(synced: boolean) => void> = [];
 
-  constructor(options: DraftSyncOptions) {
+  constructor(options: DraftSyncOptions<TIntent>) {
     this.dispatchDraft = options.dispatch;
     this.onSettled = options.onSettled;
   }
@@ -49,12 +49,12 @@ export class DraftSyncQueue {
   }
 
   get pendingText(): string | null {
-    return this.pending;
+    return this.pending?.text ?? null;
   }
 
-  enqueue(text: string): void {
+  enqueue(text: string, intent: TIntent = undefined as TIntent): void {
     if (this.cancelled) return;
-    if (this.inFlight === text) {
+    if (this.inFlight?.text === text) {
       // 用户回改到正在发送的文本时，在途请求已经承载最新意图。必须丢弃暂存的
       // 旧文本，否则它会在在途请求完成后被继续派发，覆盖用户回改后的正文。
       // 在途请求若失败，不自动补发同一文本；等显式 flushLatest/enqueue 再重试。
@@ -63,18 +63,21 @@ export class DraftSyncQueue {
       this.healthy = false;
       return;
     }
-    if (this.pending === text && this.desired === text) return;
+    if (this.pending?.text === text && this.desired === text) {
+      this.pending = { text, intent };
+      return;
+    }
     if (!this.hasPendingWork && this.healthy && this.desired === text && this.confirmed === text) {
       return;
     }
     this.desired = text;
-    this.pending = text;
+    this.pending = { text, intent };
     this.healthy = false;
     void this.pump();
   }
 
-  flushLatest(text: string): Promise<boolean> {
-    this.enqueue(text);
+  flushLatest(text: string, intent: TIntent = undefined as TIntent): Promise<boolean> {
+    this.enqueue(text, intent);
     return this.flush();
   }
 
@@ -143,13 +146,13 @@ export class DraftSyncQueue {
     this.pumping = true;
     try {
       while (!this.cancelled && this.pending !== null) {
-        const text = this.pending;
+        const item = this.pending;
         this.pending = null;
-        this.inFlight = text;
+        this.inFlight = item;
         let response: SnapshotResponse | null = null;
         let failure: unknown = null;
         try {
-          response = await this.dispatchDraft(text);
+          response = await this.dispatchDraft(item.text, item.intent);
         } catch (error) {
           failure = error;
         }
@@ -157,12 +160,12 @@ export class DraftSyncQueue {
         this.inFlight = null;
         if (cancelled) break;
         if (response !== null && response.error === null) {
-          this.confirmed = text;
-          if (this.desired === text && this.pending === null) this.healthy = true;
+          this.confirmed = item.text;
+          if (this.desired === item.text && this.pending === null) this.healthy = true;
         } else {
           this.healthy = false;
         }
-        this.onSettled?.(text, failure === null ? response : null, failure);
+        this.onSettled?.(item.text, failure === null ? response : null, failure);
         if (this.pending === null) break;
       }
     } finally {

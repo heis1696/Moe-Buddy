@@ -340,14 +340,16 @@ function resolveElement(expression) {
 
 class CdpClient {
   static async connect(port, titleNeedle) {
-    // 同一宿主有四个 WebView target（main/pet/bubble/menu），按 DOM 窗口身份寻址。
+    // 同一宿主有五个 WebView target（main/pet/bubble/menu/workbench），按 DOM 窗口身份寻址。
     const wantedWindow = /宠物/.test(titleNeedle)
       ? 'pet'
       : /快捷/.test(titleNeedle)
         ? 'bubble'
         : /菜单/.test(titleNeedle)
           ? 'menu'
-          : 'main';
+          : /Animation|Studio|工作台/.test(titleNeedle)
+            ? 'workbench'
+            : 'main';
     const deadline = Date.now() + 30_000;
     const failures = [];
     while (Date.now() < deadline) {
@@ -564,28 +566,9 @@ async function setupDom(cdp) {
   await cdp.waitFor(`document.querySelector('.main-view') !== null`, 20_000, 'Vue main view');
   // 全实例 IPC 观察器：供失败证据回溯前端快照缓存演化；各检查自行 clear。
   await installIpcObserver(cdp);
-  // 快照事件 spy：记录宿主广播的 buddies/presentation 修订，用于回溯缓存毒化。
-  await cdp.evaluate(`(() => {
-    window.__smokeSnapshotEvents = [];
-    const internals = window.__TAURI_INTERNALS__;
-    if (internals.__smokeSpyInstalled === true) return true;
-    const original = internals.runCallback;
-    internals.runCallback = function (handlerId, payload) {
-      try {
-        if (payload && payload.event === 'prototype://snapshot') {
-          const snap = payload.payload && typeof payload.payload === 'object' ? payload.payload : null;
-          window.__smokeSnapshotEvents.push({
-            buddiesRevision: snap ? (snap.buddiesRevision ?? null) : null,
-            presentationRevision: snap ? (snap.presentationRevision ?? null) : null,
-            revision: snap ? (snap.revision ?? null) : null,
-          });
-        }
-      } catch (e) {}
-      return original.apply(this, arguments);
-    };
-    internals.__smokeSpyInstalled = true;
-    return true;
-  })()`).catch(() => {});
+  // 快照失效信号观察器：通过 Tauri 自己的事件 API 记录宿主发到本窗口的
+  // 原始 `prototype://snapshot` 负载，供回溯与同修订通知断言。
+  await installSnapshotSignalObserver(cdp).catch(() => {});
 }
 
 async function launch(label, dataRootOverride, createdInstances) {
@@ -786,6 +769,38 @@ async function installIpcObserver(cdp) {
   return true;
 }
 
+/**
+ * 真实事件链观察：用 Tauri 自己的 transformCallback + plugin:event|listen 注册
+ * 一个只观察 `prototype://snapshot` 失效信号的测试监听器。记录的是宿主发到本
+ * 窗口的原始 payload 键与 revision，不伪造、不注入任何事件或正文。
+ */
+async function installSnapshotSignalObserver(cdp) {
+  const installed = await cdp.evaluate(`(async () => {
+    window.__smokeSnapshotEvents = [];
+    if (window.__smokeSignalListenerInstalled === true) return true;
+    const internals = window.__TAURI_INTERNALS__;
+    const handlerId = internals.transformCallback((event) => {
+      try {
+        const payload = event && typeof event === 'object' ? event.payload : null;
+        const signal = payload && typeof payload === 'object' ? payload : null;
+        window.__smokeSnapshotEvents.push({
+          keys: signal ? Object.keys(signal).sort() : null,
+          revision: signal ? (signal.revision ?? null) : null,
+        });
+      } catch (error) {}
+    });
+    await internals.invoke('plugin:event|listen', {
+      event: 'prototype://snapshot',
+      target: { kind: 'Any' },
+      handler: handlerId,
+    });
+    window.__smokeSignalListenerInstalled = true;
+    return true;
+  })()`);
+  ensure(installed === true, 'could not attach the snapshot invalidation observer');
+  return true;
+}
+
 async function ipcCalls(cdp, command) {
   ensure(
     (await cdp.evaluate(`window.__smokeIpcInstalled === true`)) === true,
@@ -795,7 +810,6 @@ async function ipcCalls(cdp, command) {
     `(window.__smokeIpcCalls ?? []).filter((entry) => entry.cmd === ${JSON.stringify(command)})`,
   );
 }
-
 async function clearIpcCalls(cdp) {
   await cdp.evaluate(`(() => { window.__smokeIpcCalls = []; return true; })()`);
 }
@@ -1223,19 +1237,29 @@ async function scenarioIpcBoundary(instance) {
   await check('ipc.pet-cannot-access-main-business', '宠物窗不能读取主窗快照或派发业务命令', async () => {
     const petCdp = await CdpClient.connect(instance.port, '宠物');
     try {
-      const petSnapshot = await petCdp.invoke('prototype_snapshot');
+      // 当前宿主对 pet 的快照读取是命令级硬拒绝（invoke 直接 Err），不再返回
+      // command_source 信封；安全性质不变，仍是读不到任何业务快照。两种形状都
+      // 只接受“没有 snapshot”的拒绝，不把硬拒绝当成通过的业务回包。
+      const petSnapshot = await petCdp.invoke('prototype_snapshot').then(
+        (value) => (value !== null && typeof value === 'object' ? value : { snapshot: value }),
+        (error) => ({ rejected: String(error?.message ?? error) }),
+      );
       const mainSnapshot = await readSnapshot(instance.cdp);
       const petDispatch = await petCdp.invoke('prototype_dispatch', {
         command: { kind: 'refresh_memories' },
         context: buddyContextOf(mainSnapshot),
       });
-      ensure(petSnapshot.snapshot === null, 'pet window read the main snapshot');
-      ensure(petSnapshot.error?.code === 'command_source', 'pet snapshot error code mismatch');
+      const petSnapshotDenied = petSnapshot.rejected !== undefined
+        ? petSnapshot.rejected.length > 0
+        : petSnapshot.snapshot === null && petSnapshot.error?.code === 'command_source';
+      ensure(petSnapshotDenied, 'pet window read the main snapshot', petSnapshot);
       ensure(petDispatch.snapshot === null, 'pet window dispatched a business command');
       ensure(petDispatch.error?.code === 'command_source', 'pet dispatch error code mismatch');
       const petText = await petCdp.evaluate(`document.body.innerText`);
       return {
-        snapshotError: petSnapshot.error?.code,
+        snapshot: petSnapshot.rejected !== undefined
+          ? { rejection: petSnapshot.rejected.slice(0, 80) }
+          : { error: petSnapshot.error?.code },
         dispatchError: petDispatch.error?.code,
         petBodyBytes: Buffer.byteLength(petText),
       };
@@ -1251,6 +1275,7 @@ async function scenarioModelAndChat(instance, model) {
 
   await check('ui.model-config-applied', '通过 DOM 表单完成端点/模型/人设/密钥配置并清空密码框', async () => {
     await openPanel(instance, '模型与预设');
+    await ensureInlineModelMode(instance);
     await cdp.waitFor(`${B('应用配置')} !== null`, 5_000, 'apply button');
     await cdp.typeInto(C('端点'), model.endpoint);
     await cdp.typeInto(C('模型'), 'synthetic-smoke-model');
@@ -2106,14 +2131,33 @@ async function scenarioManagementDraftExit(instance) {
   });
 }
 
+/**
+ * 应用级连接接入后，尚未绑定连接的伙伴在「伙伴 · 能力」默认看到应用连接表单；
+ * 本冒烟验证的是历史内联端点的 configure_model 路径，先显式切到「内联端点」。
+ * 已引用连接的伙伴没有该入口，保持原样（调用方会因找不到内联表单而失败）。
+ */
+async function ensureInlineModelMode(instance) {
+  const { cdp } = instance;
+  const tab = `document.querySelector('[data-page-view="ability"] [data-testid="usage-mode-inline"]')`;
+  if (await cdp.evaluate(`${tab} !== null && ${tab}.getAttribute('aria-pressed') !== 'true'`)) {
+    await cdp.clickElement(tab);
+    await cdp.waitFor(
+      `document.querySelector('[data-page-view="ability"] [data-testid="inline-form"]') !== null`,
+      5_000,
+      'inline model form',
+    );
+  }
+}
+
 async function configureModelViaDom(instance, { endpoint, model, persona, apiKey, allowTransmission = false }) {
   const { cdp } = instance;
-  // v2：连接编辑在「伙伴·能力」页（panel aria-label 能力）；设置·API 预设是只读目录。
+  // 连接编辑在「伙伴·能力」页（panel aria-label 能力）；设置·API 预设维护应用级连接。
   const panelLabel = await cdp.evaluate(`__smoke.panel()?.getAttribute('aria-label') ?? null`);
   if ((await cdp.evaluate(`__smoke.panel() !== null`)) !== true
-    || !['能力', 'API 预设'].includes(panelLabel)) {
+    || panelLabel !== '能力') {
     await openPanel(instance, '模型与预设');
   }
+  await ensureInlineModelMode(instance);
   await cdp.typeInto(C('端点'), endpoint);
   await cdp.typeInto(C('模型'), model);
   await cdp.typeInto(C('人设'), persona);
@@ -4358,6 +4402,7 @@ function reportInstance(instance, extra = {}) {
     cleanupReason: instance.cleanupReason ?? null,
     cleanupIdentity: instance.cleanupIdentity ?? null,
     cleanupIdentityMismatch: instance.cleanupIdentityMismatch === true,
+    cleanupIdentityError: instance.identityError ?? null,
     cleanupExit: instance.cleanupExit ?? null,
     cleanupError: instance.cleanupError ?? null,
     cleanupEvidence: instance.cleanupEvidence ?? null,
@@ -5910,6 +5955,57 @@ async function processWorkingSetBytes(pid) {
   return Number.isFinite(result) ? result : null;
 }
 
+/** 按标题片段查本进程的真实原生窗口；工作台标题由配置/文档标题确定，不写死。 */
+async function appWindowByTitlePart(instance, part) {
+  const windows = await nativeWindows(instance);
+  return windows.find((entry) => String(entry.title ?? '').includes(part)) ?? null;
+}
+
+async function waitForAppWindowVisible(instance, part, visible, timeoutMs = 8_000) {
+  const deadline = Date.now() + timeoutMs;
+  let last = null;
+  while (Date.now() < deadline) {
+    try {
+      last = await appWindowByTitlePart(instance, part);
+      if (last !== null && last.visible === visible) return last;
+    } catch {
+      // 窗口枚举可能恰逢创建/隐藏的瞬态失败，继续有界轮询。
+    }
+    await sleep(150);
+  }
+  return null;
+}
+
+/**
+ * 工作台只读主题：`.wb-root.themed` 的 --h/--cm 必须与主窗 `.themed` 一致。
+ * 复位主题（宿主默认三字段）会清空工作台内联变量、回落到令牌基准，
+ * 此时主窗也应为令牌默认色相 150 / 浓淡 1；两种情况都算“跟随”，
+ * 但工作台绝不能持有与主窗不一致的旧值。
+ */
+async function waitForWorkbenchTheme(workbenchCdp, mainCdp, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs;
+  let last = null;
+  while (Date.now() < deadline) {
+    const mainState = await mainCdp.evaluate(WINDOW_THEME_EXPR);
+    last = {
+      main: mainState,
+      workbench: await workbenchCdp.evaluate(WINDOW_THEME_EXPR),
+    };
+    const followed =
+      (last.workbench.mainH === mainState.mainH && last.workbench.mainCm === mainState.mainCm) ||
+      (last.workbench.mainH === '' &&
+        last.workbench.mainCm === '' &&
+        mainState.mainH === '150' &&
+        mainState.mainCm === '1');
+    if (followed) return last;
+    await sleep(150);
+  }
+  throw new CheckFailure(
+    'workbench read-only --h/--cm did not follow the main window theme',
+    last,
+  );
+}
+
 async function scenarioDesktopFloatups(instance, model) {
   const bubbleCdp = await connectFloatup(instance, '快捷');
   const menuCdp = await connectFloatup(instance, '菜单');
@@ -6488,6 +6584,294 @@ async function scenarioDesktopFloatups(instance, model) {
   );
 
   await check(
+    'floatups.same-revision-notification-rereads',
+    '同修订通知重读：「关闭聊天」确认后托盘退出只把意图升级为整应用退出——宿主只发 { revision }（业务 revision 不变、presentationRevision 前进），主窗必须按通知重读权威快照后才换成退出确认；不使用事件注入或正文负载',
+    async () => {
+      try {
+        await invokeWindowWithContext(instance, 'show_chat');
+        ensure(await waitForMainVisible(instance, true), 'main window must be visible before the notification check');
+        const draft = '同修订通知重读的草稿';
+        await typeChat(instance.cdp, draft);
+        await waitForSnapshot(
+          instance.cdp,
+          (state) => state.chat.draft === draft && state.closeConfirmation === false,
+          10_000,
+          'draft synced before the close intent',
+        );
+        // 第一步：真实 WM_CLOSE 产生「关闭聊天」确认（这一步会推进业务 revision）。
+        await postNativeClose(instance);
+        await instance.cdp.waitFor(`__smoke.dialog() !== null`, 10_000, 'close-chat confirmation');
+        const armed = await readSnapshot(instance.cdp);
+        ensure(armed.closeConfirmation === true, 'close-chat confirmation must be pending', {
+          closeConfirmation: armed.closeConfirmation,
+        });
+        ensure(armed.closeIntent === 'close_chat', 'first exit intent must be close_chat', {
+          closeIntent: armed.closeIntent,
+        });
+        const closeDialog = await dialogText(instance.cdp);
+        ensure(closeDialog.includes('关闭聊天'), 'close-chat confirmation copy mismatch', { closeDialog });
+
+        // 第二步：真实托盘退出命令只把意图升级为整应用退出；宿主应以同一业务
+        // revision 发布失效信号（只推进 presentationRevision）。主窗必须先按通知
+        // 重读权威快照，才会把确认文案换成「退出 Moe Buddy」。
+        await installSnapshotSignalObserver(instance.cdp);
+        await clearIpcCalls(instance.cdp);
+        ensure(
+          (await instance.cdp.evaluate(`(window.__smokeSnapshotEvents ?? []).length`)) === 0,
+          'snapshot invalidation observer was not reset',
+        );
+        const tray = await postTrayQuit(instance);
+        ensure(tray.ok === true, `tray quit not delivered: ${JSON.stringify(tray)}`);
+        // 只轮询 DOM，不调用 prototype_snapshot，避免把脚本查询混入通知重读证据。
+        await instance.cdp.waitFor(
+          `(__smoke.dialogText() ?? '').includes('退出 Moe Buddy')`,
+          10_000,
+          'quit confirmation copy rendered after the notification re-read',
+        );
+        const quitDialog = await dialogText(instance.cdp);
+        const calls = await ipcCalls(instance.cdp, 'prototype_snapshot');
+        ensure(calls.length > 0, 'no notification-driven prototype_snapshot re-read was observed', {
+          calls,
+        });
+        const events = await instance.cdp.evaluate(`(window.__smokeSnapshotEvents ?? [])`);
+        ensure(events.length > 0, 'host snapshot invalidation was not observed', events);
+        ensure(
+          events.every(
+            (entry) =>
+              Array.isArray(entry.keys) &&
+              entry.keys.length === 1 &&
+              entry.keys[0] === 'revision',
+          ),
+          'snapshot invalidation payload must be exactly { revision }, never chat body',
+          events,
+        );
+        // 意图升级只改呈现/确认状态：失效信号必须与当前业务 revision 相同，
+        // 前端不得按 revision 去重而跳过重读。
+        ensure(
+          events.every((entry) => entry.revision === armed.revision),
+          'intent escalation must publish the unchanged business revision',
+          {
+            signalRevisions: events.map((entry) => entry.revision),
+            baselineRevision: armed.revision,
+          },
+        );
+        const after = await readSnapshot(instance.cdp);
+        ensure(
+          after.revision === armed.revision,
+          'notification re-read must not invent a new business revision',
+          { before: armed.revision, after: after.revision },
+        );
+        ensure(
+          after.presentationRevision > armed.presentationRevision,
+          'intent escalation must advance presentationRevision',
+          {
+            before: armed.presentationRevision,
+            after: after.presentationRevision,
+          },
+        );
+        ensure(after.closeConfirmation === true, 're-read snapshot must show the pending close confirmation', {
+          closeConfirmation: after.closeConfirmation,
+        });
+        ensure(after.closeIntent === 'quit_application', 're-read must switch the intent to quit_application', {
+          closeIntent: after.closeIntent,
+        });
+        ensure(after.chat.draft === draft, 'notification re-read must keep the authoritative draft', {
+          draft: after.chat.draft,
+        });
+        return {
+          revision: armed.revision,
+          presentationBefore: armed.presentationRevision,
+          presentationAfter: after.presentationRevision,
+          reReads: calls.length,
+          closeDialog,
+          quitDialog,
+          signalKeys: events[0].keys,
+          signalRevisions: events.map((entry) => entry.revision),
+        };
+      } finally {
+        // 成功或失败都先取消关闭确认并清稿，避免污染后续场景。
+        if (await cdpDialogPresent(instance)) {
+          await clickDialogCancel(instance.cdp).catch(() => {});
+        }
+        await waitForSnapshot(
+          instance.cdp,
+          (state) => state.closeConfirmation === false,
+          8_000,
+          'close confirmation cleared after the notification check',
+        ).catch(() => {});
+        await typeChat(instance.cdp, '').catch(() => {});
+        await waitForSnapshot(
+          instance.cdp,
+          (state) => state.chat.draft === '',
+          8_000,
+          'draft cleared after the notification check',
+        ).catch(() => {});
+      }
+    },
+  );
+
+  await check(
+    'floatups.workbench-entry-readonly-theme',
+    '工作台只读主题：主窗「打开独立工作台」产品入口打开真实工作台窗；工作台只读跟随主窗 --h/--cm 与深浅色，且不能上报主题、读取主窗快照或派发业务命令',
+    async () => {
+      let shown = null;
+      let workbenchCdp = null;
+      let hiddenByCheck = false;
+      try {
+        const mainStart = await instance.cdp.evaluate(WINDOW_THEME_EXPR);
+        await navigatePage(instance.cdp, 'studio');
+        await instance.cdp.clickElement('[data-action="open-workbench"]');
+        shown = await waitForAppWindowVisible(instance, 'Studio', true);
+        ensure(shown !== null, 'the product workbench entry did not show the workbench window');
+        workbenchCdp = await connectFloatup(instance, 'Animation');
+        ensure(
+          (await workbenchCdp.evaluate(`document.documentElement.dataset.window`)) === 'workbench',
+          'CDP target is not the workbench window document',
+        );
+        await workbenchCdp.waitFor(
+          `document.querySelector('.wb-root') !== null`,
+          15_000,
+          'workbench root mounted',
+        );
+        // 只读主题：工作台没有主题写入控件；打开时已跟随主窗当前 --h/--cm。
+        ensure(
+          (await workbenchCdp.evaluate(`document.querySelector('[data-testid="theme-toggle"]') === null`)) === true,
+          'workbench must not expose the main theme toggle',
+        );
+        const startup = await waitForWorkbenchTheme(workbenchCdp, instance.cdp);
+        // 深浅色同样只由主窗决定：工作台 html data-theme 必须等于主窗当前模式，
+        // 但它没有任何写入控件，也不能向宿主上报主题。
+        ensure(
+          startup.workbench.theme === startup.main.theme,
+          'workbench light/dark mode must follow the main window',
+          startup,
+        );
+
+        // 主窗产品路径改色相：外观页「主题」滑杆 → 主窗主题上报 → 宿主定向转发 → 工作台只读更新。
+        await navigatePage(instance.cdp, 'appearance');
+        await instance.cdp.clickElement('[data-look-tab="theme"]');
+        await instance.cdp.waitFor(
+          `document.querySelector('[data-testid="theme-hue-slider"]') !== null`,
+          8_000,
+          'theme hue slider',
+        );
+        const hueBefore = await instance.cdp.evaluate(
+          `Number(document.querySelector('[data-testid="theme-hue-slider"]').value)`,
+        );
+        ensure(Number.isFinite(hueBefore), 'theme hue slider did not expose a numeric value');
+        const hueNext = (hueBefore + 47) % 360;
+        await instance.cdp.evaluate(`(() => {
+          const slider = document.querySelector('[data-testid="theme-hue-slider"]');
+          slider.value = String(${hueNext});
+          slider.dispatchEvent(new Event('input', { bubbles: true }));
+          return true;
+        })()`);
+        await instance.cdp.waitFor(
+          `document.querySelector('.themed')?.style.getPropertyValue('--h').trim() === String(${hueNext})`,
+          8_000,
+          'main window applied the new hue',
+        );
+        const mainAfter = await instance.cdp.evaluate(WINDOW_THEME_EXPR);
+        ensure(mainAfter.mainH === String(hueNext), 'main window --h did not change', {
+          before: mainStart.mainH,
+          after: mainAfter.mainH,
+          expected: hueNext,
+        });
+        const followed = await waitForWorkbenchTheme(workbenchCdp, instance.cdp);
+        ensure(
+          followed.workbench.mainH === String(hueNext) &&
+            followed.workbench.mainCm === mainAfter.mainCm,
+          'workbench --h/--cm did not follow the main window after the theme change',
+          followed,
+        );
+
+        // 只读/隔离：工作台不能上报主题、不能读取主窗快照、不能派发业务命令。
+        const themeReport = await workbenchCdp
+          .invoke('prototype_theme', { theme: { hue: 12, chroma: 0.4, mode: 'dark' } })
+          .then((value) => ({ value }), (error) => ({ rejected: String(error?.message ?? error) }));
+        ensure(
+          themeReport.rejected !== undefined && themeReport.rejected.length > 0,
+          'workbench must not report a theme',
+          themeReport,
+        );
+        const snapshotRead = await workbenchCdp
+          .invoke('prototype_snapshot')
+          .then((value) => ({ value }), (error) => ({ rejected: String(error?.message ?? error) }));
+        ensure(
+          snapshotRead.rejected !== undefined && snapshotRead.rejected.length > 0,
+          'workbench must not read the main snapshot',
+          snapshotRead,
+        );
+        const dispatch = await workbenchCdp.invoke('prototype_dispatch', {
+          command: { kind: 'refresh_memories' },
+          context: buddyContextOf(await readSnapshot(instance.cdp)),
+        });
+        ensure(dispatch.snapshot === null, 'workbench dispatched a business command', dispatch);
+        ensure(dispatch.error?.code === 'command_source', 'workbench dispatch error code mismatch', dispatch.error);
+        const stateRead = await workbenchCdp.invoke('prototype_workbench', {
+          command: { type: 'state' },
+        });
+        ensure(
+          stateRead !== null &&
+            Number.isSafeInteger(stateRead.revision) &&
+            stateRead.revision > 0 &&
+            stateRead.dirty === false &&
+            stateRead.exitBlocked === false &&
+            Object.keys(stateRead).sort().join(',') === 'dirty,exitBlocked,revision',
+          'workbench state read must stay a narrow read-only view',
+          stateRead,
+        );
+        const mainFinal = await instance.cdp.evaluate(WINDOW_THEME_EXPR);
+        ensure(
+          mainFinal.mainH === mainAfter.mainH &&
+            mainFinal.mainCm === mainAfter.mainCm &&
+            mainFinal.theme === mainAfter.theme,
+          'rejected workbench theme report must not change the main window theme',
+          { before: mainAfter, after: mainFinal },
+        );
+
+        // 收尾：走真实原生关窗，宿主按 CloseRequested 隐藏工作台，不影响主窗与进程。
+        await runNative(instance, [
+          '-Action',
+          'close-window',
+          '-RootPid',
+          String(instance.pid),
+          '-WindowTitle',
+          shown.title,
+        ]);
+        ensure(
+          (await waitForAppWindowVisible(instance, 'Studio', false)) !== null,
+          'workbench window must hide after its native close',
+        );
+        hiddenByCheck = true;
+        return {
+          windowTitle: shown.title,
+          startupTheme: startup.workbench.mainH,
+          hueBefore,
+          hueAfter: mainAfter.mainH,
+          followedTheme: followed.workbench.mainH,
+          themeReportRejection: themeReport.rejected.slice(0, 80),
+          snapshotRejection: snapshotRead.rejected.slice(0, 80),
+          workbenchState: stateRead,
+        };
+      } finally {
+        // 失败也先经真实原生关窗隐藏工作台，避免残留窗口污染后续撤权场景。
+        if (shown !== null && !hiddenByCheck) {
+          await runNative(instance, [
+            '-Action',
+            'close-window',
+            '-RootPid',
+            String(instance.pid),
+            '-WindowTitle',
+            shown.title,
+          ]).catch(() => null);
+        }
+        workbenchCdp?.close();
+      }
+    },
+  );
+
+  await check(
     'floatups.revoked-bubble-clears-and-late-replies-die',
     '撤权时在线的气泡转为「授权已撤回」末态；撤权后重开气泡被拒绝；迟到回包不复活；菜单只剩控制中心与退出可达',
     async () => {
@@ -6586,6 +6970,121 @@ async function scenarioDesktopFloatups(instance, model) {
     },
   );
 
+  await check(
+    'floatups.revoked-body-and-material-stay-dead',
+    '撤权后正文与素材不复活：主/气泡快照不再返回正文，菜单素材入口不可用，素材播放命令被明确拒绝且代际/动作不变',
+    async () => {
+      // 只读查询与一次被拒绝的播放；不注入任何正文事件或快照负载。
+      const main = await readSnapshot(instance.cdp);
+      ensure(main.revoked === true, 'main snapshot must stay revoked', {
+        revoked: main.revoked,
+      });
+      ensure(main.chat.messages.length === 0, 'main snapshot resurrected chat body after revocation', {
+        messages: main.chat.messages,
+      });
+      ensure(main.chat.draft === '', 'main snapshot resurrected a draft after revocation', {
+        draft: main.chat.draft,
+      });
+      ensure(
+        main.memories.length === 0 && main.presets.length === 0,
+        'revoked main snapshot resurrected preset/memory body',
+        { memories: main.memories.length, presets: main.presets.length },
+      );
+
+      const bubbleView = await bubbleCdp.invoke('prototype_snapshot');
+      ensure(bubbleView.error === null, 'bubble revoked snapshot read failed', bubbleView.error);
+      const view = bubbleView.snapshot;
+      ensure(view?.revoked === true, 'bubble snapshot must stay revoked', {
+        revoked: view?.revoked,
+      });
+      ensure(
+        (view?.chat?.totalMessages ?? -1) === 0 &&
+          (view?.chat?.recentMessages?.length ?? -1) === 0,
+        'bubble snapshot resurrected chat body after revocation',
+        view?.chat,
+      );
+      ensure(view?.chat?.draft === '', 'bubble snapshot resurrected a draft after revocation', {
+        draft: view?.chat?.draft,
+      });
+      const bubbleText = await bubbleCdp.evaluate(
+        `document.querySelector('.bubble')?.innerText ?? ''`,
+      );
+      ensure(
+        !bubbleText.includes('气泡同步'),
+        'revoked bubble DOM resurrected a previous message body',
+        bubbleText,
+      );
+
+      // 菜单仍停在上一项的撤权末态；素材入口即使仍渲染也不可操作，动作项不可达。
+      if ((await menuRootVisible(menuCdp)) !== true) {
+        await clickPet(instance, petCdp, { right: true });
+      }
+      ensure(await waitForMenuRoot(menuCdp, true), 'menu must be open in the revoked state');
+      // 素材项在撤权后即使仍渲染，也只能是不可操作的禁用项（上一项已断言
+      // 可达项恰好只剩控制中心与退出）；不能给用户新的播放入口。
+      const materialEntry = await menuCdp.evaluate(`(() => {
+        const node = document.querySelector('[data-menu-id="materials"]');
+        if (node === null) return { present: false };
+        return {
+          present: true,
+          disabled: node.getAttribute('aria-disabled') === 'true' || node.disabled === true,
+          label: (node.innerText || '').slice(0, 80),
+        };
+      })()`);
+      ensure(
+        materialEntry.present === false || materialEntry.disabled === true,
+        'revoked menu must not offer a usable material entry',
+        materialEntry,
+      );
+
+      const materialState = await menuCdp.invoke('prototype_material_state');
+      ensure(
+        materialState !== null && Array.isArray(materialState.actions),
+        'menu material state read failed',
+        materialState,
+      );
+      const actionId = materialState.actionId ?? materialState.actions[0]?.id ?? null;
+      ensure(
+        typeof actionId === 'string' && actionId.length > 0,
+        'no material action is available to prove playback stays blocked',
+        materialState.actions,
+      );
+      const context = buddyContextOf(await readSnapshot(instance.cdp));
+      const blocked = await menuCdp.invoke('prototype_material_command', {
+        command: {
+          type: 'play',
+          actionId,
+          expectedResourceGeneration: materialState.resourceGeneration,
+          expectedPlaybackGeneration: materialState.playbackGeneration,
+        },
+        context,
+      });
+      ensure(blocked.ok === false, 'revoked material play was accepted', blocked);
+      ensure(
+        blocked.error !== null &&
+          typeof blocked.error?.code === 'string' &&
+          ['material_lifecycle_blocked', 'buddy_context_stale', 'revoked'].includes(blocked.error.code),
+        `revoked material play was not refused by an explicit safe gate: ${JSON.stringify(blocked.error)}`,
+        blocked.error,
+      );
+      ensure(
+        blocked.state?.resourceGeneration === materialState.resourceGeneration &&
+          blocked.state?.playbackGeneration === materialState.playbackGeneration &&
+          (blocked.state?.actionId ?? null) === (materialState.actionId ?? null),
+        'blocked material play changed a generation or the selected action',
+        { before: materialState, after: blocked.state },
+      );
+      await sendKey(menuCdp, 'Escape', 'Escape', 27);
+      ensure(await waitForMenuRoot(menuCdp, false), 'menu must close after the revoked material check');
+      return {
+        mainMessages: main.chat.messages.length,
+        bubbleMessages: view.chat.totalMessages,
+        materialCode: blocked.error.code,
+        materialRevision: materialState.revision,
+      };
+    },
+  );
+
   const workingSet = await processWorkingSetBytes(instance.pid);
   const floatupWindows = {
     bubble: await windowRect(instance, BUBBLE_TITLE),
@@ -6625,6 +7124,7 @@ async function main() {
       'Known pre-fix failures are asserted as failures and not counted as passes.',
       'The C material scenario uses only synthetic PNG-sequence/GIF packages and one corrupt-PNG package generated under target/ plus the explicit temporary data-dir/profile and a loopback model. Material state and command replies are parsed with the production src/core/material.ts contract; a connected endpoint that returns an invalid projection is a real failure, while only a missing endpoint is recorded as pending. Loading is driven through the production main-window Tauri drag-drop listener by injecting a tauri://drag-drop event (not an OS mouse drag); controls use the real material panel buttons; pixels are fetched from the real pet WebView; one direct-IPC load is explicitly labelled as boundary evidence only and is never counted as the product drag-drop entry.',
       'C material negative packages: an in-package relative path escape (manifest ../escape.png) and an over-limit 513x513 frame header are also driven only through the same injected production tauri://drag-drop listener. Their asynchronous final rejection must keep the valid old package, action, playback/resource generations and buddy identity unchanged while the old frames keep advancing. This is event injection into the production listener, not an OS-level mouse drag; the specific rejection cause is established by the tiny synthetic fixture and the production MaterialPack regression, because the UI only exposes the fixed safe failure copy.',
+      'V2-2 workbench/notification checks drive product entry points (main-window product button, appearance-page theme slider, native WM_CLOSE) rather than injecting snapshot/chat events; the workbench canvas editing flow, OS-level title-bar close/mouse interaction and real-IME behaviour remain out of scope for the floatups specialty.',
     ],
   };
   let current;
@@ -6938,8 +7438,8 @@ async function main() {
     }
 
     if (sessionOutcome.aHostAvailable) {
-      // 实例 9：整个应用退出必须识别所有会话草稿（领队决定）。Rust 侧保护由另一单修，
-      // 这里用真实 DOM 前置如实断言当前缺口，并以 knownFix 归类，绝不假通过。
+      // 实例 9：整个应用退出必须识别所有会话草稿（领队决定）。本分支 Rust 侧保护
+      // 已接入并通过；仍以 knownFix 归类，回归时按类别定位，绝不跳过或放宽断言。
       current = await launch('session-quit-scope', sessionQuitRoot, createdInstances);
       await check(
         'exit.quit-discard-all-session-drafts',
@@ -7119,12 +7619,15 @@ async function main() {
       'B IPC payload evidence wraps the real Tauri custom-protocol fetch channel in CDP and validates the observer with a live prototype_snapshot call first; it does not rely on replacing the non-writable __TAURI_INTERNALS__.invoke property.',
       'B main-window show_chat/hide_chat/quit payloads carry the complete buddy context captured when the command is initiated; the smoke also sends a deliberately stale same-buddy revision and a completely missing context to the host and requires explicit rejection with no visibility, selection, close-confirmation or process side effect. Pet windows keep only show_chat focus plus pet presentation/drag and are denied hide_chat/quit.',
       'A failed scenario explicitly attempts to close its own buddy create/rename forms, panels and drafts before the instance exits through its own normal quit confirmation; where the host Unknown-close gap prevents that, the cleanup failure is retained instead of being reported as success, and dependent checks are never recorded as passed when their prerequisite did not run.',
-      'In this integrated worktree the same-round Rust-side Unknown metadata/close gaps are not backported: the storage-unknown quit check is reported as a real failure until the lead merges the Rust fix. The smoke does not bypass that gap, does not count a forced kill as a normal exit, and the current copy does not claim all-instance normal exit.',
+      'Rust-side whole-application quit protection is exercised by exit.quit-discard-all-session-drafts through a real DOM non-active-session draft and a real quit confirmation. The check stays tagged knownFix(quit-all-session-drafts) so a regression is categorised; it is never skipped and RUN.failures still fails the run. The smoke never bypasses a missing gap, never counts a forced kill as a normal exit, and does not claim all-instance normal exit when cleanup reports otherwise.',
       'The publish-Unknown reread check distinguishes a hidden Apply button (panel closed) from a disabled one, requires unknownLock/sendDisabled to stay set, and verifies the backend still rejects a business command with buddy_storage_unknown while buddies.v1 and buddies.pending stay byte-for-byte untouched.',
       'The restore chain only reuses the business data root after the business process has actually exited; every launched instance handle is retained and cleaned in the final pass.',
       'C material: instance 10 additionally drives the production main-window drag-drop handler (Tauri tauri://drag-drop event injection, not a real mouse drag), real material-panel buttons, a PNG sequence and a GIF package plus a corrupt PNG, an in-package relative path escape (../escape.png) and a 513x513 over-limit frame package that must fail asynchronously while the old package, action, playback/resource generations and buddy identity stay put and the old frames keep advancing, pet-WebView raw frame binaries compared with independently derived fixture pixels, pause-without-advance, stop/replay, failed-package switch while old playback continues, unload Canvas/resource release, builtin restore usability, main-window pixel denial and pet-window command denial. The aggregate material.phase-c check fails whenever any C sub-check fails.',
       'C material: if the host has already integrated material/command/reply generation but its initial builtin source is rejected by the production parser, material.initial-builtin-usable and the product drag-drop load are real failures; the direct-IPC boundary load only prepares pet-frame evidence and never replaces or masks the failed product entry.',
       'V2-2: CDP-injected mouse input cannot move the OS cursor, so the native start_dragging modal loop cannot be driven by injection; the floatups scenario therefore asserts the production drag chain (4px threshold invoking prototype_window start_dragging with no error) and window geometry integrity, while OS-level window displacement remains unverified as in all prior rounds.',
+      'V2-2 notification chain: floatups.same-revision-notification-rereads drives a real WM_CLOSE close intent (which advances only presentationRevision), then requires the host invalidation payload to be exactly { revision } with the same business revision and requires the main window to re-read prototype_snapshot before the confirmation renders. No snapshot or chat-body event payload is injected, and the script itself issues no snapshot read inside that evidence window.',
+      'V2-2 workbench: floatups.workbench-entry-readonly-theme opens the real workbench window through the main-window 「打开独立工作台」 product button, changes the main hue through the appearance-page theme slider, and requires .wb-root to follow --h/--cm read-only. Workbench theme reporting, main-snapshot reads and business dispatches are rejected; the window is closed through native WM_CLOSE (hidden by the host, main window/process unaffected).',
+      'V2-2 revocation end state: floatups.revoked-body-and-material-stay-dead uses only read-only snapshot/material-state queries plus one refused menu play command; the host must refuse through an explicit safe gate (material_lifecycle_blocked / buddy_context_stale / revoked) with resource/playback generations and selected action unchanged, and the bubble/main projections must not return body or draft.',
     ];
   } catch (error) {
     if (error instanceof IntegrationPending) {

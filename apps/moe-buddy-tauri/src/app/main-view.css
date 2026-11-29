@@ -1464,6 +1464,187 @@
   gap: 6px;
 }
 
+/* ---------- 应用连接目录、连接用途与连接测试 ---------- */
+/* 连接目录工具栏：新建入口与一句职责说明同行，窄时自然换行。 */
+.main-view .connection-toolbar {
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.main-view .connection-toolbar .panel-note {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 连接测试结论：独立于表单与消息流的状态条；状态以外必须有文字说明。 */
+.main-view .connection-test {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  color: var(--ink-2);
+  font-size: var(--font-size-12);
+  line-height: 1.7;
+}
+
+.main-view .connection-test[data-status='passed'] {
+  border-color: oklch(0.82 0.08 150);
+  background: color-mix(in oklab, var(--ok) 8%, var(--panel));
+}
+
+.main-view .connection-test[data-status='unauthorized'],
+.main-view .connection-test[data-status='rejected'],
+.main-view .connection-test[data-status='server_error'] {
+  border-color: oklch(0.82 0.08 70);
+  background: var(--warn-soft);
+}
+
+.main-view .connection-test[data-status='unreachable'] {
+  border-color: color-mix(in oklab, var(--danger) 40%, var(--line-2));
+  background: var(--danger-soft);
+}
+
+/* 上一次测试：草稿在测试之后改过，结论只作参考，不沿用通过或失败的状态色。 */
+.main-view .connection-test.is-previous {
+  border-color: var(--line-2);
+  background: var(--panel);
+}
+
+.main-view .connection-test-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* 能力页「应用连接 / 内联端点」配置方式切换。 */
+.main-view .mode-switch {
+  display: inline-flex;
+  gap: 4px;
+  width: fit-content;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+}
+
+.main-view .mode-tab {
+  border: 0;
+  border-radius: var(--radius-small);
+  background: transparent;
+  padding: 6px 12px;
+  color: var(--ink-2);
+  font-size: var(--font-size-12);
+  font-weight: 600;
+}
+
+.main-view .mode-tab[aria-pressed='true'] {
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: var(--shadow-1);
+}
+
+/* 用途参数：每行一个开关 + 名称，启用后追加取值控件。 */
+.main-view .param-set {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.main-view .param-legend {
+  padding: 0 4px;
+  font-size: var(--font-size-12);
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.main-view .param-row {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+}
+
+.main-view .param-row.has-value {
+  grid-template-columns: 30px minmax(0, 1fr) minmax(0, 140px);
+}
+
+.main-view .param-name {
+  min-width: 0;
+  font-size: var(--font-size-12);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.main-view .param-input {
+  height: 30px;
+}
+
+/* 连接过期提示：说明与「按当前连接重新选择」同行换行排布。 */
+.main-view .usage-stale {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+}
+
+/* 聊天页输入区上方的当前连接条与测试结论：沿用跨页状态条的通栏形态，
+   与消息流分开，测试不产生伙伴回复。 */
+.main-view .page-chat .usage-strip {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 28px;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.main-view .usage-strip-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  font-size: var(--font-size-12);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.main-view .usage-strip-title {
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.main-view .page-chat .connection-test {
+  flex: none;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  padding: 10px 28px;
+}
+
+/* 用途复制粘贴对话框正文。 */
+.main-view .usage-transfer-body {
+  display: grid;
+  gap: 12px;
+}
+
+.main-view .usage-transfer-body textarea.code {
+  min-height: 120px;
+}
+
 /* ---------- 能力页与档案页 ---------- */
 .main-view .ability-note,
 .main-view .profile-note {

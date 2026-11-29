@@ -2,6 +2,8 @@ import type {
   ChatDraftSessionView,
   ChatDraftView,
   ChatMessage,
+  ChatUsageView,
+  ConnectionTestView,
   DiagnosticView,
   ManagementDraftView,
   ManagementExitView,
@@ -11,10 +13,18 @@ import type {
   PrototypeError,
   PrototypeSnapshot,
   SnapshotResponse,
+  ConnectionUseView,
+  ConnectionView,
 } from './types';
 import { IPC_CONTRACT } from './contract';
-import { isSafeBuddyPersona, parseBuddyCatalog, parseBuddyCommit } from './buddy';
+import {
+  isSafeBuddyId,
+  isSafeBuddyPersona,
+  parseBuddyCatalog,
+  parseBuddyCommit,
+} from './buddy';
 import { isSafeSessionId, parseSessionCatalog } from './session';
+import { isSafeModelName, parseUsageParameters } from './usageParameters';
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -257,6 +267,120 @@ function parseChatDraft(value: unknown): ChatDraftView | null {
   };
 }
 
+/** 修订是正的 JavaScript 安全整数（连接版本等栅栏）。 */
+function isPositiveRevision(value: unknown): value is number {
+  return isSafeCount(value) && value >= 1;
+}
+
+/** 应用级连接目录：ID 合法且不重复，每条连接的引用按伙伴去重。 */
+function parseConnections(value: unknown): ConnectionView[] | null {
+  if (!Array.isArray(value) || value.length > IPC_CONTRACT.connectionLimits.catalogMax) return null;
+  const connections: ConnectionView[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (!isRecord(item) || !hasExactKeys(item, IPC_CONTRACT.connectionFields)) return null;
+    const id = item.id;
+    if (!isSafeBuddyId(id) || seen.has(id)) return null;
+    seen.add(id);
+    const name = item.name;
+    const protocol = item.protocol;
+    const endpoint = item.endpoint;
+    const hasApiKey = item.hasApiKey;
+    const version = item.version;
+    if (
+      typeof name !== 'string' ||
+      typeof protocol !== 'string' ||
+      typeof endpoint !== 'string' ||
+      typeof hasApiKey !== 'boolean' ||
+      !isPositiveRevision(version)
+    ) {
+      return null;
+    }
+    if (!IPC_CONTRACT.endpointKinds.includes(item.endpointKind as never)) return null;
+    if (item.endpointKind !== 'complete' && item.endpointKind !== 'service_root') return null;
+    const endpointKind = item.endpointKind;
+    if (!Array.isArray(item.usedBy)) return null;
+    const usedBy: ConnectionUseView[] = [];
+    const owners = new Set<string>();
+    for (const use of item.usedBy) {
+      if (!isRecord(use) || !hasExactKeys(use, IPC_CONTRACT.connectionUseFields)) return null;
+      if (!IPC_CONTRACT.connectionUseKinds.includes(use.kind as never)) return null;
+      const buddyId = use.buddyId;
+      const buddyLabel = use.buddyLabel;
+      if (!isSafeBuddyId(buddyId) || owners.has(buddyId) || typeof buddyLabel !== 'string') return null;
+      owners.add(buddyId);
+      usedBy.push({ kind: 'buddy_chat', buddyId, buddyLabel });
+    }
+    connections.push({ id, name, protocol, endpoint, endpointKind, version, hasApiKey, usedBy });
+  }
+  return connections;
+}
+
+/** 当前伙伴的聊天用途；引用连接时 ID 必须合法，历史内联端点没有连接。 */
+function parseChatUsage(value: unknown): ChatUsageView | null | undefined {
+  if (value === null) return null;
+  if (!isRecord(value) || !hasExactKeys(value, IPC_CONTRACT.chatUsageFields)) return undefined;
+  const source = value.source;
+  if (source !== 'connection' && source !== 'inline') return undefined;
+  if (typeof value.endpoint !== 'string' || !isSafeModelName(value.model)) return undefined;
+  const parameters = parseUsageParameters(value.parameters);
+  if (parameters === null) return undefined;
+  const rawConnectionId = value.connectionId;
+  if (source === 'connection') {
+    if (!isSafeBuddyId(rawConnectionId)) return undefined;
+  } else if (rawConnectionId !== null) {
+    return undefined;
+  }
+  return {
+    source,
+    connectionId: rawConnectionId as string | null,
+    endpoint: value.endpoint,
+    model: value.model,
+    parameters,
+  };
+}
+
+/**
+ * 最近一次连接测试的结果：字段集合必须恰好等于夹具，状态与状态码互相印证
+ * （在途与未得到响应没有状态码，其余结论必然来自一次 HTTP 响应），且所测连接
+ * 仍在目录中并保持被测版本——宿主在连接变化时丢弃结果，这里不留陈旧结论。
+ */
+function parseConnectionTest(
+  value: unknown,
+  connections: readonly ConnectionView[],
+): ConnectionTestView | null | undefined {
+  if (value === null) return null;
+  if (!isRecord(value) || !hasExactKeys(value, IPC_CONTRACT.connectionTestViewFields)) return undefined;
+  const status = value.status;
+  if (!IPC_CONTRACT.connectionTestStatuses.includes(status as never)) return undefined;
+  if (!isSafeBuddyId(value.connectionId) || !isPositiveRevision(value.connectionVersion)) return undefined;
+  if (value.model !== null && !isSafeModelName(value.model)) return undefined;
+  const httpStatus = value.httpStatus;
+  if (httpStatus !== null && (!isSafeCount(httpStatus) || httpStatus < 100 || httpStatus > 599)) {
+    return undefined;
+  }
+  const answered = status !== 'pending' && status !== 'unreachable';
+  if (answered !== (httpStatus !== null)) return undefined;
+  if (!isSafeCount(value.elapsedMs) || typeof value.message !== 'string') return undefined;
+  if (
+    !connections.some(
+      (connection) =>
+        connection.id === value.connectionId && connection.version === value.connectionVersion,
+    )
+  ) {
+    return undefined;
+  }
+  return {
+    connectionId: value.connectionId,
+    connectionVersion: value.connectionVersion,
+    model: value.model,
+    status: status as ConnectionTestView['status'],
+    httpStatus,
+    elapsedMs: value.elapsedMs,
+    message: value.message,
+  };
+}
+
 export function parseSnapshot(value: unknown): PrototypeSnapshot | null {
   if (
     !isRecord(value) ||
@@ -316,12 +440,41 @@ export function parseSnapshot(value: unknown): PrototypeSnapshot | null {
   const modelSettings = parseModelSettings(value.modelSettings);
   if (presets === null || memories === null || diagnostics === null || modelSettings === undefined) return null;
 
+  // C1 应用级连接目录与当前伙伴的聊天用途都是必填字段；撤权后两者都必须清空。
+  const connections = parseConnections(value.connections);
+  const chatUsage = parseChatUsage(value.chatUsage);
+  if (!isPositiveRevision(value.connectionsRevision) || connections === null || chatUsage === undefined) {
+    return null;
+  }
+  // 连接测试结果同样是必填字段：结构非法或指向已变化的连接都整份拒绝。
+  const connectionTest = parseConnectionTest(value.connectionTest, connections);
+  if (connectionTest === undefined) return null;
+  if (value.revoked && (connections.length > 0 || chatUsage !== null || connectionTest !== null)) {
+    return null;
+  }
+
   // A 会话目录：三元组与隔离许可都是必填项；任何缺失或非法都整份拒绝。
   const sessionCatalog = parseSessionCatalog(value, value.revoked);
   if (sessionCatalog === null) return null;
   // B 伙伴注册表：三元组同样是必填项，缺字段或非法注册表整份拒绝。
   const buddyCatalog = parseBuddyCatalog(value, value.revoked);
   if (buddyCatalog === null) return null;
+  // 引用完整性：用途引用的连接必须在目录里，连接的引用者必须是已签发的伙伴。
+  if (
+    chatUsage !== null &&
+    chatUsage.source === 'connection' &&
+    !connections.some((connection) => connection.id === chatUsage.connectionId)
+  ) {
+    return null;
+  }
+  const buddyIds = new Set(buddyCatalog.buddies.map((buddy) => buddy.id));
+  if (
+    connections.some((connection) =>
+      connection.usedBy.some((use) => !buddyIds.has(use.buddyId)),
+    )
+  ) {
+    return null;
+  }
   // B 档案提交回执：必填字段，但值可为 null；结构非法或撤权后残留都整份拒绝。
   const buddyCommit = parseBuddyCommit(value.buddyCommit, value.revoked);
   if (buddyCommit === undefined) return null;
@@ -357,6 +510,10 @@ export function parseSnapshot(value: unknown): PrototypeSnapshot | null {
     notice: value.notice,
     modelSettings,
     persistenceEnabled: value.persistenceEnabled,
+    connectionsRevision: value.connectionsRevision,
+    connections,
+    chatUsage,
+    connectionTest,
     activeBuddyId: buddyCatalog.activeBuddyId,
     buddiesRevision: buddyCatalog.buddiesRevision,
     buddies: buddyCatalog.buddies,

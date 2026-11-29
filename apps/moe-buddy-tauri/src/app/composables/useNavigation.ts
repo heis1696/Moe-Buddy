@@ -24,7 +24,12 @@ export function useNavigation(link: MainViewLink): void {
   const pendingLeaveLabel = ref<string | null>(null);
 
   const panelDirty = computed(() => {
-    if (activePanel.value === 'presets') return link.modelPanelDirty.value;
+    // presets 面板承载三份草稿：历史内联配置、应用连接目录与伙伴的连接用途。
+    if (activePanel.value === 'presets') {
+      return (
+        link.modelPanelDirty.value || link.connectionPanelDirty.value || link.usagePanelDirty.value
+      );
+    }
     if (activePanel.value === 'memory') return link.memoryPanelDirty.value;
     return false;
   });

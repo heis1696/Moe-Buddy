@@ -3,15 +3,19 @@ const assert = require('node:assert/strict');
 
 const {
   BUDDY_LIFECYCLE_COMMANDS,
+  CONNECTION_COMMANDS,
   IPC,
   buddyLifecycleAllowed,
   archiveSessionCommand,
+  bindChatUsageCommand,
   cancelManagementExitCommand,
   closeChatCommand,
   configureModelCommand,
   confirmCloseCommand,
   confirmManagementDiscardCommand,
   createBuddyCommand,
+  createConnectionCommand,
+  deleteConnectionCommand,
   deleteMemoryCommand,
   dispatchContext,
   dispatchEnvelope,
@@ -19,6 +23,7 @@ const {
   hidePanelCommand,
   newSessionCommand,
   openPanelCommand,
+  parameter,
   refreshDiagnosticsCommand,
   refreshMemoriesCommand,
   rememberCommand,
@@ -30,6 +35,8 @@ const {
   setDraftCommand,
   switchBuddyCommand,
   switchSessionCommand,
+  testConnectionCommand,
+  updateConnectionCommand,
   updateMemoryCommand,
 } = require('../.test-build/protocol.js');
 const { IPC_CONTRACT } = require('../.test-build/contract.js');
@@ -104,6 +111,28 @@ test('所有派发命令都能携带同一伙伴上下文，且不修改原命�
     createBuddyCommand('新伙伴', '人设', 3),
     switchBuddyCommand('buddy-b'),
     renameBuddyCommand('改名后', 4),
+    createConnectionCommand(
+      { name: 'Synthetic', protocol: 'openai-compatible', endpoint: 'https://api.example.com', endpointKind: 'service_root' },
+      2,
+    ),
+    updateConnectionCommand(
+      { id: 'conn-a', expectedVersion: 1, expectedConnectionsRevision: 3 },
+      { name: 'Renamed', protocol: 'openai-compatible', endpoint: 'https://api.example.com', endpointKind: 'service_root' },
+      null,
+    ),
+    deleteConnectionCommand({ id: 'conn-a', expectedVersion: 2, expectedConnectionsRevision: 3 }),
+    bindChatUsageCommand({
+      connectionId: 'conn-a',
+      expectedConnectionVersion: 1,
+      model: 'synthetic-model',
+      parameters: [parameter('temperature', 'number', 0.7)],
+      persona: '有界人设',
+      allowTransmission: false,
+    }),
+    testConnectionCommand(
+      { id: 'conn-a', expectedVersion: 2, expectedConnectionsRevision: 3 },
+      { model: 'synthetic-model', parameters: [parameter('max_tokens', 'integer', '512')] },
+    ),
   ];
   const names = new Set(commands.map((command) => command.kind));
   for (const command of IPC_CONTRACT.dispatchCommands) {

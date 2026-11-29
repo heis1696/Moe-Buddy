@@ -15,6 +15,8 @@ const {
 function bubblePayload(overrides = {}) {
   return {
     revision: 7,
+    presentationRevision: 7,
+    presentationRevision: 7,
     mode: 'offline',
     revoked: false,
     notice: null,
@@ -43,6 +45,8 @@ function bubblePayload(overrides = {}) {
 function menuPayload(overrides = {}) {
   return {
     revision: 7,
+    presentationRevision: 7,
+    presentationRevision: 7,
     revoked: false,
     notice: null,
     buddyLabel: '团子',
@@ -58,6 +62,7 @@ function menuPayload(overrides = {}) {
 test('气泡受限视图接受冻结形状并保留派发预期', () => {
   const view = parseBubbleSnapshot(bubblePayload());
   assert.notEqual(view, null);
+  assert.equal(view.presentationRevision, 7);
   assert.equal(view.activeSessionId, 'sess-1');
   assert.equal(view.sessionsRevision, 5);
   assert.equal(view.activeBuddyId, 'buddy-a');
@@ -73,6 +78,7 @@ test('气泡受限视图拒绝未知字段、缺字段与非法值', () => {
   const missing = bubblePayload();
   delete missing.sessionsRevision;
   assert.equal(parseBubbleSnapshot(missing), null);
+  assert.equal(parseBubbleSnapshot(bubblePayload({ presentationRevision: Number.MAX_SAFE_INTEGER + 1 })), null);
   assert.equal(parseBubbleSnapshot(bubblePayload({ revision: -1 })), null);
   assert.equal(parseBubbleSnapshot(bubblePayload({ revoked: 'no' })), null);
   assert.equal(
@@ -121,6 +127,7 @@ test('气泡受限视图拒绝未知字段、缺字段与非法值', () => {
 test('菜单受限视图只带状态头与播放预期；未知字段拒绝', () => {
   const view = parseMenuSnapshot(menuPayload());
   assert.notEqual(view, null);
+  assert.equal(view.presentationRevision, 7);
   assert.equal(view.buddyLabel, '团子');
   assert.equal(view.activePreset, 'offline-echo');
   assert.equal(view.activeBuddyId, 'buddy-a');

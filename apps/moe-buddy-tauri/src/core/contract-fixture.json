@@ -27,7 +27,11 @@
     "diagnostics",
     "notice",
     "modelSettings",
-    "persistenceEnabled"
+    "persistenceEnabled",
+    "connectionsRevision",
+    "connections",
+    "chatUsage",
+    "connectionTest"
   ],
   "errorFields": [
     "code",
@@ -47,7 +51,9 @@
     "switch_buddy",
     "rename_buddy",
     "configure_model",
-    "select_preset"
+    "select_preset",
+    "bind_chat_usage",
+    "update_connection"
   ],
   "dispositions": [
     "not_executed",
@@ -247,7 +253,12 @@
     "update_memory",
     "delete_memory",
     "refresh_memories",
-    "refresh_diagnostics"
+    "refresh_diagnostics",
+    "create_connection",
+    "update_connection",
+    "delete_connection",
+    "bind_chat_usage",
+    "test_connection"
   ],
   "hostCommands": [
     "prototype_management_draft_state"
@@ -319,5 +330,137 @@
   "sessionLimits": {
     "idMaxBytes": 64,
     "directoryMax": 64
-  }
+  },
+  "connectionFields": [
+    "id",
+    "name",
+    "protocol",
+    "endpoint",
+    "endpointKind",
+    "version",
+    "hasApiKey",
+    "usedBy"
+  ],
+  "connectionUseFields": [
+    "kind",
+    "buddyId",
+    "buddyLabel"
+  ],
+  "connectionUseKinds": [
+    "buddy_chat"
+  ],
+  "endpointKinds": [
+    "complete",
+    "service_root"
+  ],
+  "chatUsageFields": [
+    "source",
+    "connectionId",
+    "endpoint",
+    "model",
+    "parameters"
+  ],
+  "chatUsageSources": [
+    "connection",
+    "inline"
+  ],
+  "parameterFields": [
+    "name",
+    "kind",
+    "value"
+  ],
+  "parameterKinds": [
+    "number",
+    "integer",
+    "boolean",
+    "text"
+  ],
+  "parameterLimits": {
+    "maxCount": 16
+  },
+  "connectionCommands": [
+    "create_connection",
+    "update_connection",
+    "delete_connection",
+    "bind_chat_usage",
+    "test_connection"
+  ],
+  "connectionLimits": {
+    "idMaxBytes": 64,
+    "catalogMax": 64,
+    "nameMaxChars": 128,
+    "protocolMaxChars": 128,
+    "endpointMaxBytes": 2048,
+    "modelMaxChars": 128
+  },
+  "connectionCreateFields": [
+    "name",
+    "protocol",
+    "endpoint",
+    "endpointKind",
+    "expectedConnectionsRevision",
+    "apiKey"
+  ],
+  "connectionUpdateFields": [
+    "id",
+    "expectedVersion",
+    "expectedConnectionsRevision",
+    "name",
+    "protocol",
+    "endpoint",
+    "endpointKind",
+    "apiKey"
+  ],
+  "connectionDeleteFields": [
+    "id",
+    "expectedVersion",
+    "expectedConnectionsRevision"
+  ],
+  "chatUsageBindFields": [
+    "connectionId",
+    "expectedConnectionVersion",
+    "model",
+    "parameters",
+    "persona",
+    "allowTransmission"
+  ],
+  "connectionTestFields": [
+    "id",
+    "expectedVersion",
+    "expectedConnectionsRevision",
+    "model",
+    "parameters"
+  ],
+  "connectionTestViewFields": [
+    "connectionId",
+    "connectionVersion",
+    "model",
+    "status",
+    "httpStatus",
+    "elapsedMs",
+    "message"
+  ],
+  "connectionTestStatuses": [
+    "pending",
+    "passed",
+    "unauthorized",
+    "rejected",
+    "server_error",
+    "unreachable"
+  ],
+  "connectionErrorCodes": [
+    "connection_in_use",
+    "connection_context_stale",
+    "connection_stale",
+    "connection_not_found",
+    "connections_full",
+    "connection_revision_exhausted",
+    "connection_catalog_invalid",
+    "connection_invalid",
+    "connection_protocol_unsupported",
+    "invalid_parameters",
+    "unsupported_parameter",
+    "usage_bound_to_connection",
+    "api_key_required"
+  ]
 }

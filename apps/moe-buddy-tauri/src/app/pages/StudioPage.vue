@@ -3,6 +3,8 @@
 import type { PageId } from './registry';
 import BaseButton from '../base/BaseButton.vue';
 import EmptyState from '../base/EmptyState.vue';
+import { ref } from 'vue';
+import { dispatchWorkbenchCommand } from '../../platform/tauri';
 
 defineProps<{
   activePage: PageId;
@@ -11,6 +13,22 @@ defineProps<{
 const emit = defineEmits<{
   navigate: [page: PageId];
 }>();
+
+const opening = ref(false);
+const error = ref('');
+
+async function openWorkbench(): Promise<void> {
+  if (opening.value) return;
+  opening.value = true;
+  error.value = '';
+  try {
+    await dispatchWorkbenchCommand({ type: 'open' });
+  } catch {
+    error.value = '工作台暂时无法打开，请稍后重试。';
+  } finally {
+    opening.value = false;
+  }
+}
 </script>
 
 <template>
@@ -23,15 +41,14 @@ const emit = defineEmits<{
     <!-- 工作台照预览无页头；保留 sr-only 标题供切页聚焦与读屏播报。 -->
     <h1 id="page-studio-title" class="sr-only">动画工作台</h1>
     <div class="page-content">
-      <EmptyState title="尚未开放">
-        <p>动作图画布编辑将在后续版本获批后开放；当前只提供入口与说明，不放置示例节点。</p>
-        <p>素材的动作选择与播放控制暂在「外观与主题」页。</p>
+      <EmptyState title="动画工作台">
+        <p>动画工作台在独立窗口中打开；主窗只提供入口，不在此编辑画布。</p>
         <div class="empty-actions">
-          <BaseButton variant="quiet" @click="emit('navigate', 'appearance')">
-            去外观与主题
+          <BaseButton variant="primary" data-action="open-workbench" :disabled="opening" @click="openWorkbench">
+            {{ opening ? '正在打开' : '打开独立工作台' }}
           </BaseButton>
-          <BaseButton variant="quiet" @click="emit('navigate', 'motion')">去动作页</BaseButton>
         </div>
+        <p v-if="error" role="alert">{{ error }}</p>
       </EmptyState>
     </div>
   </section>

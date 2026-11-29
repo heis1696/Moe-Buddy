@@ -66,6 +66,7 @@ function component() {
 
   const exported = { exports: {} };
   const platform = {
+    createThemeStateReceiver: (handler) => ({ onEvent: handler, pull: async () => null, close() {} }),
     setHitMask: async (mask) => {
       maskCalls.push(mask);
     },

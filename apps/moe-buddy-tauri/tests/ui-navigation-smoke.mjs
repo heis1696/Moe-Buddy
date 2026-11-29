@@ -266,16 +266,26 @@ async function main() {
     await cdp.waitFor(`document.querySelector('.context-sidebar .nav-item[aria-current="page"]')?.dataset.page==='chat'`, 5_000, 'chat after confirmed memory discard');
     result.checks.push({ id: 'memory-dirty-navigation-confirm', status: 'passed' });
 
-    // v2：模型连接编辑在伙伴·能力页（presets 面板的原子表单）；「API 预设」在
-    // 设置作用域只读展示，不再承担表单断言。跨作用域导航走左轨作用域入口，
-    // 脏原子表单的离开确认沿用「继续编辑/放弃并离开」语义。
+    // 模型连接编辑在伙伴·能力页（presets 面板的原子表单）；「API 预设」维护
+    // 应用级连接，不承担伙伴表单断言。应用级连接接入后，尚未绑定连接的伙伴在
+    // 「应用连接 / 内联端点」之间选择：本段验证历史内联原子表单的离开确认，
+    // 先显式切到内联端点。跨作用域导航走左轨作用域入口，脏表单的离开确认
+    // 沿用「继续编辑/放弃并离开」语义。
     await cdp.clickElement('.context-sidebar .nav-item[data-page="ability"]');
     await cdp.waitFor(
       `document.querySelector('.context-sidebar .nav-item[aria-current="page"]')?.dataset.page==='ability'`
-        + `&&(()=>{const n=document.querySelector('[data-page-view="ability"]');return n&&(${visible.toString()})(n)})()`
-        + `&&document.querySelector('[data-testid="consent-transmission"] button[role="switch"]') !== null`,
+        + `&&(()=>{const n=document.querySelector('[data-page-view="ability"]');return n&&(${visible.toString()})(n)})()`,
       8_000,
-      'ability page with the atomic model form and consent switch',
+      'ability page',
+    );
+    const inlineTab = `document.querySelector('[data-page-view="ability"] [data-testid="usage-mode-inline"]')`;
+    if (await cdp.evaluate(`${inlineTab} !== null && ${inlineTab}.getAttribute('aria-pressed') !== 'true'`)) {
+      await cdp.clickElement(inlineTab);
+    }
+    await cdp.waitFor(
+      `document.querySelector('[data-page-view="ability"] [data-testid="inline-form"] [data-testid="consent-transmission"] button[role="switch"]') !== null`,
+      8_000,
+      'ability page with the inline model form and consent switch',
     );
     const presetSelect = `document.querySelector('[data-page-view="ability"] select.input[data-testid="ability-preset-select"]')`;
     assert.ok(
@@ -287,7 +297,7 @@ async function main() {
       'false',
       'transmission consent must render as role=switch with aria-checked state',
     );
-    const modelField = `document.querySelector('[data-page-view="ability"] form[aria-label="连接与发送许可"] input[type="url"]')`;
+    const modelField = `document.querySelector('[data-page-view="ability"] [data-testid="inline-form"] input[type="url"]')`;
     await cdp.typeInto(modelField, 'synthetic unsaved model draft');
     await cdp.clickElement('.rail [data-scope="diag"]');
     await cdp.waitFor(`document.querySelector('[role="dialog"],[role="alertdialog"]') !== null`, 5_000, 'dirty ability form leave confirmation');

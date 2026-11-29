@@ -3,7 +3,6 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const ts = require('typescript');
 const vue = require('vue');
 const {
   createModuleRequire,
@@ -11,22 +10,16 @@ const {
 } = require('./mainViewHarness.cjs');
 const { loadPageRegistry } = require('./pageRegistry.cjs');
 
-// V2-3 API 预设下沉（方案 b，设计门已批准）回归：
-// - 「设置 › API 预设」只读展示端点/模型/Key 状态/类型/高级参数与伙伴绑定；
-// - 编辑集中在「伙伴 › 能力」，仍走既有 configure_model 单次原子提交；
-// - 人设留在能力页表单，档案页只读并附「在能力页修改」入口；
-// - 三条不变式：换端点/模型（含换预设）许可失效、配置 Key 不等于允许外传、Key 不回显。
+// 设置页与能力页回归。应用级连接接入（C1/C2）后：
+// - 「设置 · API 预设」承载连接目录：空目录新建、编辑、测试、保存与删除，失败保留输入；
+// - 「伙伴 · 能力」用连接用途表单（连接 + 模型 + 参数 + 人设 + 许可）绑定连接，
+//   尚未改用连接的伙伴保留历史内联表单（configure_model 单次原子提交）；
+// - 「对话」页把当前连接与连接测试结论放在消息流之外，测试不生成伙伴回复；
+// - 三条不变量沿用：换目标许可失效、配置 Key 不等于允许外传、Key 不回显。
 // 与既有源码契约测试同一口径：模板做契约断言，脚本级行为在真实 MainView 脚本中执行。
 
 const appRoot = path.join(__dirname, '..');
 const registry = loadPageRegistry();
-const { PRESET_ADVANCED_PARAMS_TEXT } = require('../.test-build/presetCatalog.js');
-const {
-  buildPresetCatalog,
-  presetCredentialState,
-  presetCredentialText,
-  recordPresetBinding,
-} = require('../.test-build/presetCatalog.js');
 const { credentialStatusText } = require('../.test-build/projection.js');
 const { parseSnapshot } = require('../.test-build/snapshot.js');
 
@@ -50,14 +43,23 @@ function pageTag(source, tagName) {
   return source.slice(start, end);
 }
 
+/** 取出带指定 data-testid 的那个开始标签，用于校验同一元素上的角色与事件。 */
+function elementTag(template, testId) {
+  const at = template.indexOf(`data-testid="${testId}"`);
+  assert.ok(at >= 0, `模板必须包含 data-testid="${testId}"`);
+  const start = template.lastIndexOf('<', at);
+  const end = template.indexOf('>', at);
+  return template.slice(start, end + 1);
+}
+
 function component() {
   const sourcePath = path.join(appRoot, 'src/app/MainView.vue');
   const script = transpiledMainViewScript(`
     module.exports.probe = {
       applyResponse, requestPage, selectPreset, applyModelSettings,
       activePage, activePanel, modelForm, modelSettings, activePreset,
-      presetCatalog, modelApplyNotice, panelNotice, panelBusy,
-      externalTransmissionAllowed,
+      modelApplyNotice, panelNotice, panelBusy,
+      externalTransmissionAllowed, usageEditorMode,
       get snapshotRevision() { return snapshot.value === null ? null : snapshot.value.revision; },
     };
   `);
@@ -87,7 +89,7 @@ function component() {
         }),
       updateManagementDraftState: async (version, dirty, kind) => {
         managementAcks.push({ version, dirty, kind });
-        return { version, dirty, kind };
+        return { version, dirty };
       },
       listenSnapshotEvents: async () => () => {},
       listenFrameEvents: async () => () => {},
@@ -165,6 +167,10 @@ function makeSnapshot(revision, overrides = {}) {
     notice: null,
     modelSettings: modelSettings(),
     persistenceEnabled: true,
+    connectionsRevision: 1,
+    connections: [],
+    chatUsage: null,
+    connectionTest: null,
     activeBuddyId: 'buddy-a',
     buddiesRevision: 2,
     activeBuddyPersona: '伙伴 A 的合成人设',
@@ -201,93 +207,202 @@ async function openAbility(instance) {
   assert.equal(instance.api.activePanel.value, 'presets');
 }
 
-test('设置 › API 预设只读：列端点/模型/Key 状态/类型/高级参数与绑定伙伴，注明连接修改暂在伙伴能力页', () => {
+test('设置 › API 预设承载连接目录：空目录新建、编辑、测试与删除，失败保留输入', () => {
   const template = viewTemplate('src/app/pages/SettingsPresetsPage.vue');
   const source = viewSource('src/app/pages/SettingsPresetsPage.vue');
 
-  // 只读形态的必备内容：只读提示、五项预设字段与伙伴绑定区。
+  // 空目录与新建入口：目录始终可见，切换编辑对象时各自的草稿保留。
   assert.ok(
-    template.includes('data-testid="presets-readonly-notice"') &&
-      template.includes('连接修改暂在伙伴能力页'),
-    '设置页必须注明「连接修改暂在伙伴能力页」',
+    template.includes('data-testid="connections-empty"') && template.includes('还没有连接'),
+    '空目录必须给出明确的空态，而不是示例数据',
   );
-  for (const label of ['类型', '端点', '模型', 'API Key', '高级参数', '绑定此预设的伙伴']) {
-    assert.ok(template.includes(label), `设置页只读目录必须展示「${label}」`);
-  }
-  assert.ok(
-    template.includes('{{ row.credentialText }}') &&
-      template.includes('{{ PRESET_ADVANCED_PARAMS_TEXT }}'),
-    'Key 状态与高级参数必须走只读投影文案，不得回显凭据或编造参数',
+  assert.equal(
+    (template.match(/data-testid="connection-create"/g) ?? []).length,
+    1,
+    '新建入口只有一个，工具栏常驻',
   );
   assert.ok(
-    template.includes('{{ row.preset.endpoint }}') && template.includes('{{ row.preset.model }}'),
-    '端点与模型必须来自宿主预设目录',
+    template.includes('data-testid="connection-draft-pill"') && template.includes('有未保存修改'),
+    '切换编辑对象后，留有草稿的连接必须有可见标记',
   );
-  assert.ok(template.includes('{{ row.typeText }}'), '类型必须来自宿主 provider 投影');
   assert.ok(
-    template.includes('binding.source === \'observed\'') &&
-      template.includes('本次进程观察到'),
-    '非活动伙伴的绑定必须标注为本次进程观察到的来源',
+    elementTag(template, 'connection-affected').includes('data-testid="connection-affected"') &&
+      template.includes('保存后受影响的伙伴'),
+    '编辑共用连接时必须列出受影响的伙伴',
   );
-
-  // 反向断言：设置页不得再承载编辑或派发命令。
-  for (const banned of [
-    'v-model="modelForm.',
-    'type="password"',
-    '@submit.prevent="applyModelSettings"',
-    '应用配置',
-    '放弃修改',
-    '允许本次请求向端点发送',
+  assert.ok(
+    template.includes('连接测试只发送一条固定的短消息'),
+    '必须说明连接测试发送的内容',
+  );
+  // 编辑器：一条表单一个提交入口，失败原因紧挨表单。
+  assert.equal(
+    (template.match(/@submit\.prevent="\$emit\('save'\)"/g) ?? []).length,
+    1,
+    '连接编辑器只允许一个提交入口',
+  );
+  for (const binding of [
+    'v-model="connectionForm.name"',
+    'v-model="connectionForm.protocol"',
+    'v-model="connectionForm.endpoint"',
+    'v-model="connectionForm.endpointKind"',
+    'v-model="connectionForm.apiKeyInput"',
   ]) {
-    assert.ok(!template.includes(banned), `设置页不得保留编辑入口「${banned}」`);
+    assert.ok(template.includes(binding), `连接编辑器必须包含 ${binding}`);
   }
-  assert.ok(!source.includes('dispatchPrototype'), '设置页只读，不得直接派发 IPC');
-  assert.ok(!source.includes("platform/tauri"), '设置页不得引入平台 IPC 模块');
+  assert.ok(
+    /v-model="connectionForm\.apiKeyInput"[\s\S]{0,200}type="password"/.test(template),
+    '连接的 API Key 必须是密码框输入',
+  );
+  assert.ok(template.includes('保存连接'), '必须提供「保存连接」提交按钮');
+  assert.ok(
+    elementTag(template, 'connection-error').includes('role="alert"'),
+    '保存被拒绝的原因必须在表单处可见',
+  );
+  // 测试由用户显式触发；结论单独显示并带有状态文字。
+  assert.ok(
+    template.includes('@click="$emit(\'test\', row.connection)"') && template.includes('测试连接'),
+    '每条连接都要有显式的测试入口',
+  );
+  assert.ok(
+    elementTag(template, 'connection-test-result').includes('role="status"'),
+    '测试结论必须以状态条呈现',
+  );
+  assert.ok(
+    template.includes('{{ row.test.message }}') && template.includes('connectionTestLabel(row.test.status)'),
+    '测试结论的文字来自宿主给出的说明与状态标签',
+  );
+  // 删除需二次确认；引用伙伴来自宿主目录的 usedBy。
+  assert.ok(template.includes('data-testid="connection-delete-confirm"'), '删除必须经二次确认');
+  assert.ok(
+    template.includes('row.connection.usedBy') && template.includes('使用这条连接的伙伴'),
+    '引用这条连接的伙伴必须来自宿主目录',
+  );
+  assert.ok(
+    template.includes('{{ connectionCredentialText(row.connection.hasApiKey) }}'),
+    'Key 状态只走只读投影文案，不得回显凭据',
+  );
 
-  // 编排层接线：编辑 props 只接能力页，设置页只收只读目录。
+  // 反向断言：设置页不承载伙伴的模型配置编辑。
+  for (const banned of ['v-model="modelForm.', '@submit.prevent="applyModelSettings"', '应用配置', '放弃修改']) {
+    assert.ok(!template.includes(banned), `设置页不得出现伙伴配置编辑「${banned}」`);
+  }
+  assert.ok(!source.includes('dispatchPrototype'), '页面只做呈现与事件转发，不得直接派发 IPC');
+  assert.ok(!source.includes('platform/tauri'), '页面不得引入平台 IPC 模块');
+
+  // 编排层接线：编辑 props 只接能力页，设置页只收连接目录与连接草稿。
   const main = viewSource('src/app/MainView.vue');
   const presetsTag = pageTag(main, 'SettingsPresetsPage');
-  assert.ok(presetsTag.includes(':preset-catalog="presetCatalog"'), '设置页必须收到只读预设目录');
-  for (const banned of [':model-form=', '@apply-model-settings=', ':model-change-hint=', ':model-apply-notice=']) {
-    assert.ok(!presetsTag.includes(banned), `设置页不得再接收编辑绑定「${banned}」`);
-  }
-  const abilityTag = pageTag(main, 'AbilityPage');
-  assert.ok(abilityTag.includes(':model-form="modelForm"'), '能力页必须持有原子表单');
-  assert.ok(abilityTag.includes('@apply-model-settings="applyModelSettings"'), '能力页提交必须接回既有保存编排');
-  assert.ok(abilityTag.includes('@select-preset="selectPreset"'), '能力页必须保留预设绑定选择');
+  assert.ok(presetsTag.includes(':connections="connections"'), '设置页必须收到连接目录');
+  assert.ok(presetsTag.includes(':connection-form="connectionForm"'), '设置页必须收到连接编辑草稿');
+  assert.ok(presetsTag.includes(':connection-test="connectionTest"'), '设置页必须收到连接测试结论');
+  assert.ok(presetsTag.includes(':has-draft="hasConnectionDraft"'), '设置页必须能标出留有草稿的连接');
+  assert.ok(presetsTag.includes('@save="saveConnection"'), '保存必须接回连接目录编排');
+  assert.ok(presetsTag.includes('@test="testSavedConnection"'), '测试必须接回显式触发的连接测试');
+  assert.ok(!presetsTag.includes(':model-form='), '设置页不得接收伙伴模型配置的编辑绑定');
 });
 
-test('伙伴 › 能力承载编辑：预设绑定 + 外传许可 + 端点/模型/Key/人设原子表单', () => {
+test('伙伴 › 能力：连接用途表单绑定连接并独立保存模型与参数；历史内联表单保留', () => {
   const template = viewTemplate('src/app/pages/AbilityPage.vue');
-  assert.ok(template.includes('绑定的 API 预设') && template.includes('ability-preset-select'), '能力页必须保留预设绑定 select');
-  assert.ok(template.includes('v-model="modelForm.endpoint"'), '端点必须在能力页编辑');
-  assert.ok(template.includes('v-model="modelForm.model"'), '模型必须在能力页编辑');
+  const main = viewSource('src/app/MainView.vue');
+
+  // 连接用途表单：一条原子提交，连接版本在选中那一刻捕获。
+  assert.ok(
+    template.includes('data-testid="usage-form"') &&
+      (template.match(/@submit\.prevent="\$emit\('applyUsage'\)"/g) ?? []).length === 1,
+    '连接用途表单只允许一个提交入口',
+  );
+  assert.ok(
+    template.includes('data-testid="usage-connection-select"') &&
+      template.includes('@change="onUsageConnectionSelect"'),
+    '连接选择必须在 change 时捕获版本，不能用 v-model 跟随目录',
+  );
+  assert.ok(!template.includes('v-model="usageForm.connectionId"'), '连接不得双向绑定，否则会悄悄跟随目录更新');
+  assert.ok(!template.includes('expectedConnectionVersion'), '连接版本不在模板里读取或改写');
+  assert.ok(template.includes('data-testid="usage-model"') && template.includes(':value="usageForm.model"'));
+  assert.ok(
+    template.includes('v-for="(draft, index) in usageForm.parameters"'),
+    '参数逐项编辑，取值来自允许集合',
+  );
+  assert.ok(template.includes('保存用途'), '必须提供「保存用途」提交按钮');
+  // 连接在选中之后被更新：如实提示并要求用户显式重新选择。
+  assert.ok(
+    template.includes('data-testid="usage-connection-stale"') &&
+      template.includes('@click="$emit(\'reselectUsageConnection\')"') &&
+      template.includes('按当前连接重新选择'),
+    '所选连接过期时必须提示并给出显式的重新选择',
+  );
+  assert.ok(
+    elementTag(template, 'usage-error').includes('role="alert"'),
+    '绑定被拒绝的原因必须在表单处可见',
+  );
+  // 用途里不出现任何 Key 输入：凭据归连接所有。
+  assert.ok(!template.includes('v-model="usageForm.apiKeyInput"'), '用途表单不得持有 Key 字段');
+  // 复制粘贴与测试入口。
+  for (const testId of ['usage-paste', 'usage-copy', 'usage-test', 'usage-test-result']) {
+    assert.ok(template.includes(`data-testid="${testId}"`), `能力页必须提供 ${testId}`);
+  }
+  // 草稿在测试之后改过：旧结论另起一条「上一次测试」，写明测试时的模型与参数，
+  // 并与当前草稿的结论互斥——不能让旧回执看起来像当前草稿已通过。
+  assert.ok(template.includes('data-testid="usage-test-previous"'), '能力页必须提供 usage-test-previous');
+  assert.ok(elementTag(template, 'usage-test-previous').includes('role="status"'));
+  assert.ok(template.includes('v-else-if="usagePreviousTest !== null"'), '上一次测试与当前结论互斥');
+  const previousBlock = template.slice(
+    template.indexOf('data-testid="usage-test-previous"'),
+    template.indexOf('data-testid="usage-paste"'),
+  );
+  assert.ok(previousBlock.includes('上一次测试'), '必须标明是上一次测试');
+  assert.ok(
+    previousBlock.includes('usagePreviousTest.model') && previousBlock.includes('previousParametersText'),
+    '必须写明测试时的模型与参数',
+  );
+  assert.ok(previousBlock.includes('不代表当前草稿已通过'), '必须说明这份结论不代表当前草稿已通过');
+  // 许可是 .consent 内的 switch；连接没有可用 Key 时不能启用。
+  assert.ok(
+    template.includes('data-testid="consent-transmission-usage"') &&
+      template.includes(':disabled="!canMutate || !transmissionAvailable"'),
+    '用途的发送许可以连接有可用 Key 为前提',
+  );
+
+  // 历史内联表单：V2-3 的既有形态原样保留。
+  assert.ok(template.includes('data-testid="inline-form"'), '内联端点表单必须保留');
+  assert.ok(
+    template.includes('绑定的 API 预设') && template.includes('ability-preset-select'),
+    '能力页必须保留预设绑定 select',
+  );
+  assert.ok(template.includes('v-model="modelForm.endpoint"'), '端点必须在内联表单编辑');
+  assert.ok(template.includes('v-model="modelForm.model"'), '模型必须在内联表单编辑');
   assert.ok(template.includes('v-model="modelForm.persona"'), '人设必须留在能力页表单');
   assert.ok(
     template.includes('v-model="modelForm.apiKeyInput"') && template.includes('type="password"'),
-    'API Key 必须是能力页的密码框输入',
-  );
-  // V2-R 整改单 1：外传许可改为 .consent + button[role=switch] 开关，仍在能力页编辑。
-  assert.ok(
-    template.includes('data-testid="consent-transmission"') &&
-      template.includes('role="switch"') &&
-      template.includes(':aria-checked="modelForm.allowTransmission"') &&
-      template.includes('toggleTransmission'),
-    '外传许可必须在能力页以 consent 开关编辑',
+    'API Key 必须是内联表单的密码框输入',
   );
   assert.equal(
     (template.match(/@submit\.prevent="applyModelSettings"/g) ?? []).length,
     1,
-    '同一张原子表单只允许一个提交入口',
+    '内联表单同样只允许一个提交入口',
   );
   assert.ok(template.includes('应用配置'), '必须保留既有「应用配置」提交按钮');
-  // 类型与高级参数宿主命令不接收：只读说明，不提供伪编辑控件。
-  assert.ok(
-    template.includes('{{ PRESET_ADVANCED_PARAMS_TEXT }}') &&
-      template.includes('类型与高级参数属于预设定义，本页只读展示、不提交'),
-    '类型/高级参数必须如实标注为只读项',
+  assert.equal(
+    (template.match(/data-testid="consent-transmission"/g) ?? []).length,
+    1,
+    '内联表单的外传许可开关 ID 保持唯一',
   );
   assert.ok(!template.includes('v-model="modelForm.type"'), '不得为不存在的命令字段伪造编辑状态');
+  // 内联表单的保存提示与“Key 需重新确认”提示必须留在表单内，不能随页面重排丢失。
+  const inlineForm = template.slice(template.indexOf('data-testid="inline-form"'));
+  assert.ok(inlineForm.includes('{{ modelChangeHint }}'), '内联表单必须渲染连接变化提示');
+  assert.ok(inlineForm.includes('{{ modelApplyNotice }}'), '内联表单必须渲染保存结果提示');
+
+  // 编排层接线。
+  const abilityTag = pageTag(main, 'AbilityPage');
+  assert.ok(abilityTag.includes(':model-form="modelForm"'), '能力页必须持有内联原子表单');
+  assert.ok(abilityTag.includes('@apply-model-settings="applyModelSettings"'), '内联提交必须接回既有保存编排');
+  assert.ok(abilityTag.includes('@select-preset="selectPreset"'), '能力页必须保留预设绑定选择');
+  assert.ok(abilityTag.includes(':usage-form="usageForm"'), '能力页必须收到连接用途草稿');
+  assert.ok(abilityTag.includes(':usage-previous-test="usagePreviousTest"'), '能力页必须收到上一次测试');
+  assert.ok(abilityTag.includes('@apply-usage="applyChatUsage"'), '用途提交必须接回绑定编排');
+  assert.ok(abilityTag.includes('@select-usage-connection="selectUsageConnection"'), '连接选择必须接回版本捕获');
+  assert.ok(abilityTag.includes('@reselect-usage-connection="reselectUsageConnection"'));
 });
 
 test('档案页人设只读并附「在能力页修改」入口，不迁移人设编辑', () => {
@@ -305,6 +420,36 @@ test('档案页人设只读并附「在能力页修改」入口，不迁移人�
   assert.ok(pageTag(main, 'ProfilePage').includes(':persona="activeBuddyPersona"'), '档案页人设来源不变');
 });
 
+test('对话页：当前连接与连接测试结论在消息流之外，测试不生成伙伴回复', () => {
+  const template = viewTemplate('src/app/pages/ChatPage.vue');
+  const marker = template.indexOf('<!-- 连接状态与测试结论独立于消息流');
+  assert.ok(marker > 0, '消息流之后必须紧接独立的连接状态区');
+  const messagesBlock = template.slice(0, marker);
+  assert.ok(
+    !messagesBlock.includes('boundUsageTest') && !messagesBlock.includes('boundUsage'),
+    '连接状态与测试结论不得进入消息流',
+  );
+  const statusBlock = template.slice(marker);
+  assert.ok(statusBlock.includes('data-testid="chat-usage"'), '必须展示当前已绑定的连接、模型与参数');
+  assert.ok(statusBlock.includes('boundUsage.parametersText'), '参数摘要来自已保存的用途');
+  assert.ok(
+    statusBlock.includes('data-testid="chat-test-connection"') &&
+      statusBlock.includes('@click="$emit(\'testConnection\')"'),
+    '连接测试必须由用户显式触发',
+  );
+  assert.ok(
+    elementTag(statusBlock, 'chat-connection-test').includes('role="status"'),
+    '测试结论必须以独立状态条呈现，并带状态文字',
+  );
+  assert.ok(statusBlock.includes('boundUsageTest.message'), '结论文字来自宿主说明');
+
+  const main = viewSource('src/app/MainView.vue');
+  const chatTag = pageTag(main, 'ChatPage');
+  assert.ok(chatTag.includes(':bound-usage="boundUsageSummary"'), '对话页必须收到当前用途摘要');
+  assert.ok(chatTag.includes(':bound-usage-test="boundUsageTest"'), '对话页必须收到这份用途的测试结论');
+  assert.ok(chatTag.includes('@test-connection="testBoundUsage"'), '测试必须接回显式触发的连接测试');
+});
+
 test('换预设后发送许可失效：select_preset 回执后许可与表单同步取消，不沿用旧许可', async () => {
   const instance = await booted();
   try {
@@ -317,7 +462,7 @@ test('换预设后发送许可失效：select_preset 回执后许可与表单同
     // 切换到云端预设：只派发一条 select_preset，携带发起时捕获的伙伴上下文。
     instance.api.selectPreset(MODELS[1]);
     assert.equal(instance.dispatches.length, 2);
-    assert.deepEqual(instance.dispatches[1].command, { kind: 'select_preset', id: 'preset-cloud' });
+    assert.deepEqual({ ...instance.dispatches[1].command }, { kind: 'select_preset', id: 'preset-cloud' });
     assert.equal(instance.dispatches[1].expectation.expectedBuddyId, 'buddy-a');
 
     // 宿主按新预设重写连接并在目标变化时收回外传许可（src-tauri 既有语义）。
@@ -352,23 +497,36 @@ test('换预设后发送许可失效：select_preset 回执后许可与表单同
 });
 
 test('Key 字段不回显：状态只给布尔、快照夹带 apiKey 整份拒绝、表单提交保留既有 null 语义', async () => {
-  // 1) 快照层拒绝任何夹带凭据正文的模型配置，Key 无法进入界面。
+  // 1) 快照层拒绝任何夹带凭据正文的模型配置、连接或测试结论，Key 无法进入界面。
   const hostile = makeSnapshot(9, {
     modelSettings: { ...modelSettings(), apiKey: 'secret-must-not-render' },
   });
   assert.equal(parseSnapshot(hostile), null, '模型配置夹带 apiKey 的快照必须整份拒绝');
+  const connection = {
+    id: 'conn-a', name: 'Synthetic', protocol: 'openai-compatible', endpoint: 'https://api.example.com',
+    endpointKind: 'service_root', version: 1, hasApiKey: true, usedBy: [],
+  };
+  assert.equal(
+    parseSnapshot(makeSnapshot(9, { connections: [{ ...connection, apiKey: 'secret-must-not-render' }] })),
+    null,
+    '连接目录夹带 apiKey 的快照必须整份拒绝',
+  );
+  assert.equal(
+    parseSnapshot(makeSnapshot(9, {
+      connections: [connection],
+      connectionTest: {
+        connectionId: 'conn-a', connectionVersion: 1, model: null, status: 'passed', httpStatus: 200,
+        elapsedMs: 5, message: 'ok', apiKey: 'secret-must-not-render',
+      },
+    })),
+    null,
+    '测试结论夹带 apiKey 的快照必须整份拒绝',
+  );
 
   // 2) 非凭据视图只能投影「是否已配置」，文案不含正文。
   const statusText = credentialStatusText(modelSettings({ hasApiKey: true }));
   assert.match(statusText, /已有 API Key/);
   assert.ok(!statusText.includes('secret'), '凭据状态文案不得包含 Key 正文');
-  assert.equal(presetCredentialText('configured'), '已配置（本次进程，不回显）');
-  assert.equal(presetCredentialText('missing'), '未配置');
-  assert.equal(presetCredentialText('unknown'), '绑定后提供');
-  // 活动预设没有模型配置时确实没有 Key；其他预设的 Key 状态宿主不返回。
-  assert.equal(presetCredentialState('p1', 'p1', null), 'missing');
-  assert.equal(presetCredentialState('p1', 'p1', modelSettings({ hasApiKey: false })), 'missing');
-  assert.equal(presetCredentialState('p2', 'p1', modelSettings({ hasApiKey: true })), 'unknown');
 
   // 3) 真实脚本：已配置 Key 时表单基线仍为空密码框，未改动配置提交 apiKey=null。
   const instance = await booted();
@@ -384,7 +542,7 @@ test('Key 字段不回显：状态只给布尔、快照夹带 apiKey 整份拒�
     assert.equal(command.kind, 'configure_model');
     assert.equal(command.apiKey, null, '未改动连接时以 null 保留既有凭据');
     assert.ok(!JSON.stringify(command).includes('secret'), '原子命令不得携带任何预制凭据');
-    // 一次性伪事务防线：同一次保存里不得出现其他配置类命令。
+    // 同一次保存里不得出现其他配置类命令。
     assert.deepEqual(
       instance.dispatches.slice(1).map((entry) => entry.command.kind),
       ['configure_model'],
@@ -401,87 +559,12 @@ test('Key 字段不回显：状态只给布尔、快照夹带 apiKey 整份拒�
   }
 });
 
-test('多伙伴绑定展示：活动伙伴以宿主为准，其他伙伴只展示本次进程观察到的绑定', async () => {
-  const buddies = makeSnapshot(1).buddies;
-  const observation = recordPresetBinding({}, 'buddy-b', 'preset-cloud');
-  assert.deepEqual(observation, { 'buddy-b': 'preset-cloud' });
-  assert.equal(
-    recordPresetBinding(observation, 'buddy-b', 'preset-cloud'),
-    observation,
-    '同一绑定重复观察返回原对象，不制造无谓更新',
-  );
-  assert.equal(recordPresetBinding(observation, 'buddy-b', '  '), observation, '空值不记录');
-
-  const catalog = buildPresetCatalog(
-    MODELS,
-    buddies,
-    'buddy-a',
-    'preset-local',
-    modelSettings({ hasApiKey: true }),
-    observation,
-  );
-  const [local, cloud] = catalog.rows;
-  assert.equal(local.isActive, true);
-  assert.deepEqual(
-    local.boundBuddies.map((entry) => [entry.buddy.id, entry.source]),
-    [['buddy-a', 'host']],
-    '活动伙伴的绑定来自宿主快照',
-  );
-  assert.deepEqual(
-    cloud.boundBuddies.map((entry) => [entry.buddy.id, entry.source]),
-    [['buddy-b', 'observed']],
-    '其他伙伴的绑定只能标注为本次进程观察值',
-  );
-  assert.equal(local.credentialState, 'configured', '活动预设显示宿主返回的 Key 状态');
-  assert.equal(cloud.credentialState, 'unknown', '其他预设的 Key 状态宿主未返回，不得猜测');
-  assert.equal(catalog.unobservedBuddyCount, 0);
-  assert.equal(PRESET_ADVANCED_PARAMS_TEXT, '暂未提供');
-
-  // 真实脚本：切换伙伴后本次进程观察累积，预设目录同时展示两位伙伴的绑定。
-  const instance = await booted();
-  try {
-    assert.equal(instance.api.presetCatalog.value.rows[0].isActive, true);
-    instance.api.applyResponse(
-      {
-        snapshot: makeSnapshot(4, {
-          activeBuddyId: 'buddy-b',
-          buddiesRevision: 3,
-          activePreset: 'preset-cloud',
-          activeBuddyPersona: '伙伴 B 的人设',
-          modelSettings: modelSettings({
-            endpoint: MODELS[1].endpoint,
-            model: MODELS[1].model,
-            persona: '伙伴 B 的人设',
-            allowTransmission: false,
-          }),
-          externalTransmissionAllowed: false,
-        }),
-        error: null,
-      },
-      'switch_buddy',
-    );
-    await instance.flush();
-    const rows = instance.api.presetCatalog.value.rows;
-    assert.deepEqual(
-      rows.map((row) => ({
-        id: row.preset.id,
-        bound: row.boundBuddies.map((entry) => [entry.buddy.id, entry.source]),
-      })),
-      [
-        { id: 'preset-local', bound: [['buddy-a', 'observed']] },
-        { id: 'preset-cloud', bound: [['buddy-b', 'host']] },
-      ],
-      '预设目录必须展示多伙伴绑定，并区分宿主权威与本次进程观察值',
-    );
-  } finally {
-    instance.unmount();
-  }
-});
-
 test('能力页与设置页共用 presets 面板：往返零 IPC，原子表单草稿不丢', async () => {
   const instance = await booted();
   try {
     await openAbility(instance);
+    // 尚未改用连接的伙伴默认看到应用连接表单；可显式切到内联端点。
+    assert.equal(instance.api.usageEditorMode.value, 'connection');
     instance.api.modelForm.endpoint = 'https://draft.invalid/v1/chat/completions';
     instance.api.modelForm.persona = '未保存的人设草稿';
 

@@ -2,6 +2,9 @@ import type {
   BuddyCatalogView,
   BuddyView,
   ChatMessage,
+  ChatUsageView,
+  ConnectionTestView,
+  ConnectionView,
   DiagnosticView,
   MemoryView,
   ModelSettingsView,
@@ -70,6 +73,64 @@ export function displayDiagnostics(snapshot: PrototypeSnapshot | null): Diagnost
 export function displayActivePreset(snapshot: PrototypeSnapshot | null): string {
   if (snapshot === null || snapshot.revoked) return '';
   return snapshot.activePreset;
+}
+
+/** 应用级连接目录只在授权有效时展示；撤权或空快照不渲染旧目录。 */
+export function displayConnections(snapshot: PrototypeSnapshot | null): ConnectionView[] {
+  if (snapshot === null || snapshot.revoked) return [];
+  return snapshot.connections;
+}
+
+/** 当前伙伴的聊天用途；撤权或空快照不返回旧配置。 */
+export function displayChatUsage(snapshot: PrototypeSnapshot | null): ChatUsageView | null {
+  if (snapshot === null || snapshot.revoked) return null;
+  return snapshot.chatUsage;
+}
+
+/** 最近一次连接测试的结果；撤权后不展示旧结论。 */
+export function displayConnectionTest(
+  snapshot: PrototypeSnapshot | null,
+): ConnectionTestView | null {
+  if (snapshot === null || snapshot.revoked) return null;
+  return snapshot.connectionTest;
+}
+
+/** 连接的凭据状态：只说明本次进程是否持有 Key，永不包含正文。 */
+export function connectionCredentialText(hasApiKey: boolean): string {
+  return hasApiKey ? '本次进程已有 API Key（不会回显或落盘）' : '本次进程没有 API Key';
+}
+
+/** 地址种类的如实说明；完整请求路径由 `ChatUsageView.endpoint` 给出。 */
+export function endpointKindText(kind: ConnectionView['endpointKind']): string {
+  return kind === 'service_root' ? '服务根地址' : '完整请求路径';
+}
+
+/** 连接测试结论的短标签；详细说明用宿主给出的 `message`。 */
+export function connectionTestLabel(status: ConnectionTestView['status']): string {
+  switch (status) {
+    case 'pending':
+      return '测试中';
+    case 'passed':
+      return '通过';
+    case 'unauthorized':
+      return '凭据被拒';
+    case 'rejected':
+      return '被拒绝';
+    case 'server_error':
+      return '服务出错';
+    default:
+      return '未得到响应';
+  }
+}
+
+/** 测试是否只探测了连接本身；带模型时在标签里注明模型。 */
+export function connectionTestSubject(view: ConnectionTestView): string {
+  return view.model === null ? '连接' : `连接与模型 ${view.model}`;
+}
+
+/** 用途参数的一行可读文本；整数保持十进制字符串，不经过数字转换。 */
+export function parameterText(parameters: readonly { name: string; value: unknown }[]): string {
+  return parameters.map((item) => `${item.name}=${String(item.value)}`).join('，');
 }
 
 export function displayExternalTransmissionAllowed(snapshot: PrototypeSnapshot | null): boolean {

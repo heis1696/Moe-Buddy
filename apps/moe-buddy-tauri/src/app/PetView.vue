@@ -20,11 +20,11 @@ import {
 } from '../core/materialFrame';
 import { MaskSyncQueue } from '../core/maskSync';
 import {
+  createThemeStateReceiver,
   invokeWindowCommand,
   listenFrameEvents,
   listenHitMaskErrorEvents,
   listenThemeEvents,
-  pullThemeState,
   requestFrame,
   requestMaterialPixels,
   setHitMask,
@@ -357,28 +357,32 @@ function readPetPalette(): CatFramePalette | undefined {
 
 /** 跨窗主题：事件到达即写 html[data-theme] 与 --h/--cm；内置帧按新令牌重绘。 */
 let themeProtocolRetried = false;
+let themeProtocolRetryTimer: ReturnType<typeof setTimeout> | null = null;
+const themeReceiver = createThemeStateReceiver((payload) => {
+  if (payload === null || disposed) return;
+  const active = frame.value;
+  // 只有内置形象受令牌影响；素材包帧自带像素，不重绘。
+  if (active !== null && active.source === 'builtin') renderBuiltin(active);
+});
 async function startThemeProtocol(): Promise<void> {
   try {
-    const unlisten = await listenThemeEvents((payload) => {
-      if (disposed || payload === null) return;
-      const active = frame.value;
-      // 只有内置形象受令牌影响；素材包帧自带像素，不重绘。
-      if (active === null || active.source !== 'builtin') return;
-      renderBuiltin(active);
-    });
+    const unlisten = await listenThemeEvents(themeReceiver.onEvent);
     if (disposed) {
       await releaseListeners([unlisten]);
       return;
     }
     unlisteners.push(unlisten);
     // 装载晚于主窗首份上报时补拉宿主缓存的当前主题，消除订阅竞态。
-    if (!disposed) await pullThemeState();
+    if (!disposed) await themeReceiver.pull();
   } catch {
     // 主题通道不可用时保持令牌基准外观；监听注册单次失败按一次有界重试，
     // 不让启动期 IPC 抖动让本窗永久停留在默认配色。
     if (!themeProtocolRetried && !disposed) {
       themeProtocolRetried = true;
-      setTimeout(() => { void startThemeProtocol(); }, 1_000);
+      themeProtocolRetryTimer = setTimeout(() => {
+        themeProtocolRetryTimer = null;
+        if (!disposed) void startThemeProtocol();
+      }, 1_000);
     }
   }
 }
@@ -543,6 +547,9 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   disposed = true;
+  themeReceiver.close();
+  if (themeProtocolRetryTimer !== null) clearTimeout(themeProtocolRetryTimer);
+  themeProtocolRetryTimer = null;
   frameGate.dispose();
   maskQueue.cancel();
   clearCanvas();
