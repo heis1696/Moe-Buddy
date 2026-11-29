@@ -7,7 +7,7 @@ Moe Buddy 是以独立陪伴 Agent 为目标的 Rust Cargo workspace，围绕稳
 - 动工前先读 [现行计划](docs/AGENT-MEMORY-PLAN.md) 的设计原则、架构与当前阶段；仅推进用户明确授权的范围，不自动启动暂停阶段或同时重构 UI、动画、工具执行、多宠窗口。
 - 记忆、生命周期、上下文及 RAG 契约见 [记忆系统](docs/MEMORY.md)；预设、Agent、流程、暂存/回收与 Hooks 见 [网关契约](docs/GATEWAY.md)。
 - 当前进度、暂停项与验收证据由现行计划和 [审核记录](docs/REVIEW.md) 维护；本文件只维护稳定概要与开发规则，不复制阶段流水账或测试总数。公开接口与示例查对应 crate README 和 Rustdoc。
-- 旧项目归档仅供溯源，禁止据历史路径假定当前仓库已有对应实现，不沿用其 TypeScript/Node 工具链或桌面渲染约束。
+- 旧项目归档已删除（2026-11-06），历史经 Git 溯源；禁止据历史路径假定当前仓库已有对应实现，不沿用其 TypeScript/Node 工具链或桌面渲染约束。
 
 ## 模块职责
 
@@ -25,6 +25,7 @@ Moe Buddy 是以独立陪伴 Agent 为目标的 Rust Cargo workspace，围绕稳
 | `crates/moe-desktop-adapters` | 两个桌面宿主共用的模型 HTTP、本地记忆/原文及配置 I/O 适配；复用既有权威服务，不定义业务权限。 |
 | `apps/moe-buddy-desktop` | Windows 原生桌面宿主：窗口、绘制、网络与文件 I/O 适配，直接承载 `moe-chat-app`，不接管业务规则。 |
 | `apps/moe-buddy-tauri` | Tauri 2 / Vue / TypeScript 桌面宿主：受控聊天、记忆/预设/诊断入口、本地恢复和宠物窗口；复用 Rust 应用、共享 I/O 适配与动画内核。 |
+| `apps/moe-buddy-workbench` | 独立 React 创作工作台：本地媒体画布、项目文件、受控生成、共用图工具、助手与本机 MCP；由 Tauri 以本地子路径加载。 |
 
 ## 诊断日志接入
 
@@ -71,4 +72,6 @@ git diff --check
 
 - 文档改动检查编码、路径、锚点与格式；仅改文档无需重跑无关 Rust 全链测试。不把未运行写成通过，也不把离线、回环或合成进程验证称为真实模型/渠道验收。
 - 公开接口变更同步 crate README/Rustdoc；跨系统契约与验收更新既有四份专题文档，前端视觉取向更新 [美学手册](docs/AESTHETICS.md)，不为每次讨论、施工或审查新增一次性文档。若增加其他工具的规范入口，只指向本文件，不另维护一套重复规则。
+- 交付流程冻结：唯一权威源码为当前仓库主目录，队员工作副本只是临时任务，已验成果必须集成后再交用户。`scripts/moe.ps1 dev` 为 Agent Debug 并隔离 `target/dev`；`test` 从同源构建 Release 并刷新固定 `builds/test/Moe Buddy.exe`，用户直接双击、无需开发工具，更新保留 `builds/test/data`，构建失败保留旧版；`package` 只把已准备的测试产物原样晋升为 `releases/` 时间戳便携包，不重新构建不同程序、不夹带数据，发布可落后。`dev`/`test -BuildOnly` 不启动，`test` 仍更新交付物；BUILD-INFO 记录内容指纹、HEAD、dirty、渠道、构建时间与二进制哈希。每次交付前 Agent 负责验证并更新测试版，不能让用户自行编译来取得最新功能。根目录启动 BAT 已退出使用。
+- 界面截图对照统一用 `apps/moe-buddy-tauri/scripts/screens.mjs`，页面清单演进时就地更新，不再新增逐版本截图脚本。改动公开接口或业务契约时同步对应 README/Rustdoc；仅改文档无需重跑无关 Rust 全链测试。
 - 不自行 commit、push 或创建分支；须用户明确授权。

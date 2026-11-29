@@ -1,5 +1,402 @@
 # Agent 与对外交流网关契约
 
+## W2c 共用图工具施工契约（2026-10-27，修订 2，已验收 2026-10-28）
+
+W2c 已获授权并于 2026-10-28 关闭。本节在核对 Rust generation/workbench、Vue 父桥、React 编辑门和成组历史后冻结第一批施工接口；验收记录见 [W2c 阶段验收](REVIEW.md#w2c-阶段验收2026-10-28)。仍以合成项目/Key、临时 data/profile 与字面回环服务为限，真实供应商、外部 MCP 客户端与用户存档未验。
+
+### 唯一图权威与按请求同步围栏
+
+- 继续使用 WorkbenchState 的同一锁及 GenerationCore 的 documentRevision/documentSession、ProjectContext 和完整项目；不得另建工具专属项目身份或互不相认的图版本。工具服务放在 Tauri 宿主内，纯图操作与 I/O 分离，不向零依赖核心引入 JSON/网络依赖。
+- 每次工具请求先登记不可变的工具参数、原调用者能力、项目/打开代际、策略水位及批次 ID，得到宿主 requestId；排队本身不读旧图、不执行编辑。实际服务前，当前 React 页结算连续输入/手势，冻结所有图修改及保存/替换/生成采用，捕获 session/projectEpoch/editEpoch，序列化实际图稿。父桥注入已由 W2b attach 核实的 documentRevision，不能由子页或外部客户端自填。
+- `service` 在同一锁内复验请求、document、W2a 版本、退出/保存门、原项目/打开代际和策略；完整验证项目，按 W2b 同一规则接纳实际图并推进 graphVersion，然后再复验工具参数里的预期图版本、校验与裁决整批修改。即使宿主之前的图未同步，只要本地实际改过，旧版本修改必须拒绝。旧修改被拒时可以保留已成功同步的最新本地图，但不能留下部分工具修改。
+- 这是按工具请求建立的同步围栏，不宣称宿主持续镜像本地图。图读取、节点目录、校验和编辑都通过这条队列，不能由 MCP/模型直接读取 generation 的旧快照。读取的线性化点为当前实际图被接纳后、同一锁内生成有界输出之时；读取不标 dirty。前端断开、实际装载未就绪、保存/恢复锁、生成采用未知或另一编辑交付未收口时，工具不能获得可执行图。
+- 可能提交的请求在冻结前通过现有 `prepareExternalEdit` 取得正常 W2a begin_edit 租约，之后重新捕获并复验状态。默认预览请求不取编辑租约、不标 dirty。工具冻结与 W2b 采用冻结各有所有者，禁止用一个共享 boolean 相互解锁；所有本地图写入、撤销重做、导入异步完成和项目命令都须尊重围栏。
+- 提交在宿主原子更新完整项目、graphVersion 和 W2a dirty/revision，保留一条待交付记录，包含提交前完整项目 beforeProjectJson 和提交后完整项目。前端只接受匹配 requestId/batchId/context/session/本地代际的完整项目，用现有历史命令形成一次整组撤销，不走清历史的普通导入。普通交付的提交前图必须匹配本地冻结图；reload 恢复时用受信 beforeProjectJson 重建该批的一步撤销基线，不能把新页空图当作该批原图，也不承诺重建更早的历史。前端安装成功后发送 `acknowledge`；前端安装/回执未知时保持锁，不能重发 `service`、重试编辑或用旧本地图 sync 覆盖恢复依据。每条待交付记录的前后项目各受 96 MiB 上限约束。
+- 待交付期间 W2b sync/adopt、W2a 保存/替换/继续编辑及其他工具提交均拒绝；正常只读查询、撤销授权、取消任务、显式恢复和明确丢弃仍可操作。`recover` 只读取匹配记录中的已提交完整项目，用户明确恢复后才安装并 acknowledge；查询本身不清锁、不重复记历史。acknowledge 回包丢失时重读已记录的 applied 状态即可收口，不重复安装。
+- 真正 iframe reload 仍调用现有 attach，并作废旧 document、能力、请求与提案；若有已提交未交付图，须保留它作为显式恢复依据，在同一锁内绑定到新 document 的受信 context，保持 dirty 与恢复锁。旧回包不能写入新页，普通 sync 不能覆盖保留图。显式新建/丢弃可清除该恢复记录，不能把 reload 当作用户丢弃；保存/物理任务和 W2b 未知语义保持原规则。
+- 前端安装幂等以 requestId/batchId/documentRevision/session 及本地安装记录为准；不能仅因当前内容等于提交后图便省略撤销基线，reload 后空图恰等于“删除全部节点”结果也须保留前图。明确丢弃须同时取得正常 W2a 匹配成功回执与有效新状态；缺失状态不能当作原交付已清除。较新通知先于旧 service 回包时，用当前状态核对请求终态，证据不足保留可操作的未知恢复。恢复 ack 通过读取 applied 收口时，仍须走正常 ContinueEditing 租约流程。
+- 非提交 service 回包未知也保持冻结，不能仅凭没有 delivery 解冻。state 必须证明对应请求已经到达 read/valid/invalid/preview/rejected/applied 终态，或 `reject` 在同一锁内成功终结尚未服务的请求，才允许收口；reject 与 service 竞争只能有一方取得未提交请求，迟到 service 必须被 tombstone 拒绝。已 committed 的请求不能被 reject 清除，按交付恢复处理；查不到请求/输出不证明它未执行。
+
+### 工具、提案与权限
+
+- 固定四个工具：`read_graph`、`list_node_types`、`validate_patch`、`edit_graph`。助手与 MCP 必须调用同一入队、服务、图校验和批次裁决代码，不能各写一套编辑实现。UI 可通过同一入口查看图/校验；测试不能绕过受信入口授予生产权限。
+- read/list 参数为显式 `{ context: ProjectContext | null, batchId }`；null 仅表示读取当前已获准项目，调用者仍固定在授权时的项目/打开代际。非 null 必须精确匹配同步后的 context。validate/edit 参数为 `{ context: ProjectContext, batchId, patch }`，不允许省略身份或图版本。所有批次 ID 在当前打开代际中单次消费；同 ID 不重复编辑，内容不同也不能覆盖前批记录。
+- patch 复用现有 GraphPatch 五个可选字段：addNodes、updateNodes、removeNodeIds、addConnections、removeConnectionIds。未知字段、重复/冲突操作、重复 ID、缺失目标、越界坐标/参数和超预算全部拒绝；构造完整候选并复用 W2a 项目校验后才提交。规则节点按现有完整规则 schema，连线按现有有向端点规则，不虚构当前没有的端口体系。
+- 工具允许添加/更新文本和角色动作规则节点，以及删除、移动、改标题、改尺寸与连线。媒体节点只允许对已有节点调整这些呈现字段或删除，禁止通过 patch 注入/替换媒体 content、URL、路径、bytes、mimeType、naturalWidth/Height、任务状态或来源；新增媒体及生成结果采用继续走 W2b/既有素材入口。不能接受任意 metadata 对象作为权限后门。
+- 图读取只输出节点 ID/type/title/position/width/height、连线、文本有界片段、规则及媒体的类型/尺寸/字节统计；不返回 data URL、文件路径、错误正文或任何凭据。文本每节点最多 4000 UTF-16 单元、总计最多 32000，须明确原长度和截断；总体输出最多 128 KiB。节点目录如实列出当前四种类型的可编辑字段、现有规则范围和媒体采用限制。
+- 默认 `collaborationAllowed=false`。edit_graph 校验成功只登记完整类型化提案，返回 preview；不改图、不标 dirty。用户可以逐条“应用这组修改”或“放弃”，应用需重新排队、同步当前实际图并复验原 context。用户明确开启协作编辑后才允许后续请求直接提交草稿；开关变更用 expectedPolicyRevision CAS，关闭立即封闭旧直接提交资格。已有预览不会因开关开启被自动应用。
+- approve 为提案创建新的宿主批次 ID，保留原 proposalId/原 batchId 的内部关联；原预览批次不再次消费。批准入队时就预留提案，重复点击、不同 clientRequestId 再次批准或未知回包后再批准均拒绝，不并行生成多个应用请求；只读 state 可通过 clientRequestId 找到原请求。原提案不因批准失败重新变成可重试，需用户重新产生建议；成功最多一次。新宿主批次使用保留前缀 `host:`，外部 batchId 禁用该前缀，避免碰撞。
+- 模型/MCP 不能调用授权、切项目、服务围栏、恢复或任意项目命令；这些均为实际工作台 UI 的受信控制操作。MCP 访问许可、助手发送许可与协作编辑许可分开；配置 Key 或打开助手面板不授予其中任一权限。
+
+### 第一批固定 IPC 与父子桥
+
+新增 `prototype_workbench_tools { documentRevision, command }`，只允许实际 workbench 窗口。state 可使用 null documentRevision，其他命令必须匹配当前已 attach 的 document。无第二套 ready/attach；父桥复用当前 W2a session 和 W2b 装载结果。新 channel 为 `moe-workbench-tools-v1`，请求/回包/状态推送沿用生成桥的精确 envelope 形状，状态失效通知为 `prototype://workbench-tools` 的 `{ revision }`。通知只失效，不含图或工具正文。
+
+```ts
+type ToolName = 'read_graph' | 'list_node_types' | 'validate_patch' | 'edit_graph';
+type ToolCall =
+  | { name: 'read_graph' | 'list_node_types'; arguments: { context: ProjectContext | null; batchId: string } }
+  | { name: 'validate_patch' | 'edit_graph'; arguments: { context: ProjectContext; batchId: string; patch: GraphPatch } };
+type ToolRequestView = {
+  id: string; clientRequestId: string; batchId: string; name: ToolName | 'apply_proposal';
+  origin: 'local' | 'assistant' | 'mcp'; requiresEdit: boolean;
+};
+type ToolProposalView = {
+  id: string; requestId: string; batchId: string; context: ProjectContext;
+  origin: 'local' | 'assistant' | 'mcp'; patch: GraphPatch;
+};
+type ToolDeliveryView = { requestId: string; batchId: string; context: ProjectContext };
+type ToolIssue = { code: string; path: string };
+type ToolOutput = {
+  requestId: string; batchId: string; context: ProjectContext | null;
+  status: 'read' | 'valid' | 'invalid' | 'preview' | 'committed' | 'applied' | 'rejected';
+  graph: GraphSummary | null; nodeTypes: NodeTypeSummary[] | null;
+  issues: ToolIssue[]; proposalId: string | null; code: ToolsError | null;
+};
+type ToolsState = {
+  revision: number; documentRevision: number; documentSession: string | null;
+  context: ProjectContext | null; policyRevision: number; collaborationAllowed: boolean;
+  pending: ToolRequestView[]; proposals: ToolProposalView[];
+  delivery: ToolDeliveryView | null; outputs: ToolOutput[]; exitBlocked: boolean;
+};
+type ToolsCommand =
+  | { type: 'state' }
+  | { type: 'set_collaboration'; context: ProjectContext; expectedPolicyRevision: number; allowed: boolean }
+  | { type: 'request'; clientRequestId: string; call: ToolCall }
+  | { type: 'service'; requestId: string; expectedProjectRevision: number;
+      expectedContext: ProjectContext | null; projectJson: string }
+  | { type: 'reject'; requestId: string; code: 'editor_unavailable' | 'stale_context' }
+  | { type: 'approve'; clientRequestId: string; proposalId: string; context: ProjectContext; expectedPolicyRevision: number }
+  | { type: 'dismiss'; proposalId: string; context: ProjectContext }
+  | { type: 'acknowledge'; requestId: string; context: ProjectContext }
+  | { type: 'recover'; requestId: string };
+type ToolsReply = {
+  state: ToolsState;
+  receipt: { operation: Exclude<ToolsCommand['type'], 'state' | 'recover'>;
+    requestId: string | null; context: ProjectContext | null } | null;
+  project: { requestId: string; context: ProjectContext; projectJson: string; beforeProjectJson: string } | null;
+};
+type ToolsResult = { ok: true; reply: ToolsReply } | { ok: false; code: ToolsError };
+```
+
+图工具只读 DTO 冻结如下；nullable 字段均须输出 null，不接受未经验证的任意 JSON。CharacterActionRule 复用现有规则节点的完整字段和界限。GraphPatch 的原结构见现有前端图接口，工具可写子集以上文为准。
+
+```ts
+type GraphText = { value: string; length: number; truncated: boolean };
+type GraphMedia = { kind: 'image' | 'video'; mimeType: string; width: number; height: number; bytes: number };
+type GraphNodeSummary = {
+  id: string; type: string; title: string; position: { x: number; y: number }; width: number; height: number;
+  text: GraphText | null; media: GraphMedia | null; rule: CharacterActionRule | null;
+};
+type GraphSummary = {
+  nodes: GraphNodeSummary[]; connections: { id: string; fromNodeId: string; toNodeId: string }[];
+  counts: { nodes: number; connections: number; media: number; rules: number }; truncated: boolean;
+};
+type NodeParameter = {
+  path: string; kind: 'string' | 'number' | 'integer' | 'boolean' | 'enum';
+  minimum: number | null; maximum: number | null; maxLength: number | null; values: string[];
+};
+type NodeTypeSummary = {
+  type: string; label: string; canCreate: boolean; editableFields: string[];
+  parameters: NodeParameter[]; acceptsConnections: boolean;
+};
+```
+
+纯图模块只提供 `read_graph(project_json)`、`node_types()`、`apply_patch(project_json, patch)`：先校验输入完整项目，apply_patch 生成完整候选及 changed 标志而不提交宿主状态，validate_patch 与 edit_graph 共用这条候选构造路径。输出错误为有界 ToolIssue（静态 code 和字段/index 路径，不嵌入用户原文/ID）。GraphPatch 及更新节点逐层 deny unknown fields，metadata 只允许文本 content/fontSize 或规则 rule；不接受 status/errorDetails/groupId 或任何媒体 metadata。纯函数不签发身份、许可、任务或文件写入回执。
+
+- 命令、嵌套字段与回包严格校验，所有 nullable 字段必须显式 null；ID/正安全整数沿用 W2b 规则。ToolsError 为 W2a 七种桥错误，加 `stale_context / stale_request / stale_policy / invalid_project / invalid_patch / capacity_exceeded / duplicate_request / duplicate_batch / editor_unavailable / collaboration_denied / recovery_required / exit_in_progress`。错误/issue 不透出原始模型响应、路径、项目正文或凭据。
+- pending 最多 8、提案最多 32、待交付最多 1、输出保留最近 32 条，每打开代际累计请求/批次最多 256；已消费 ID 单独保留到代际失效，不能因淘汰输出而重用。每批最多 128 项操作，patch 编码最多 256 KiB，完整项目仍为 W2a 96 MiB/128 节点/512 连线；达到上限明确拒绝。所有计数器在产生副作用前预检，耗尽不留半状态。
+- 前端最多一个 service 在途；pending 自动驱动有界服务循环，状态通知合并为一个在途读取和一个待刷新标志，不能轮询热循环。每个响应绑定发起 session/load/本地代际；低 revision 不回退，同 revision 不同内容失败封闭。错误 envelope、超时或丢失变更回包不能当作已执行/已拒绝的证明。
+- 入队、批准、删除提案及所有实际可见变更均推进 revision；`requiresEdit` 仅在该请求已获准直接提交或属于人工批准时为 true，默认 edit_graph 预览为 false。service 提交成功的 state.context、receipt.context、project.context、delivery.context 与 GenerationCore 当前 context 必须相同；不能在返回的状态中保留提交前版本。所有队列参数在保留前检查字节/操作数预算，不能把预算检查延后到 service。耗尽预检覆盖整个命令所有推进步，reject/ack/退出提示也不能先改状态再报错。
+- reload 若有交付记录，在 attach 的同一锁内用保留的提交后图建立新代际 context，并同时更新 delivery；state/recover 立即可读同一新 context。新建/替换/reload 都关闭协作许可、推进策略水位并作废旧输出/请求/来源能力；仅保留当前未交付记录及它必须的恢复证据。幂等 acknowledge 仍须核对精确 context，不能给错误 context 返回成功。恢复新页图不新增业务提交；明确安装并确认交付后，前端通过原有 ContinueEditing 命令取得新页正常编辑租约，再允许撤销重做，不直接设置 leaseGranted。
+- 宿主内部来源门固定为 `authorize_tool_source(origin, context) -> ToolCapability`、`revoke_tool_source(&capability)`、`enqueue_tool_call(&capability, clientRequestId, call)` 与 `tool_output(&capability, requestId)`；命名可按 Rust 风格实现，语义不变。ToolCapability 不序列化、字段私有，固定当前 document/project/openGeneration 和单调 grant ID，只有受信 Rust 授权入口创建；授权表/累计 ID 有硬预算。队列保存来源能力并在 service 再验，结果读取只能取得该能力自己的请求；撤权不能回滚已提交图，但立即封闭后续服务/输出外传。前端 local 命令和该内部入口共用同一入队实现；不能让内部调用绕过身份、预算或批次检查。助手配置来源失效/MCP 关闭后由对应拥有方调用撤权，整个打开代际变化自动失效全部能力。
+- 当前纯图与助手适配统一使用 serde_json 的单次 Value 解析结果，重复 JSON 成员按最后值归一化后再完整校验，校验与执行不得分别重新解释原文。已验证覆盖前一个媒体注入的后值不会令媒体变更，最后值为媒体注入仍被拒绝；这不是权限豁免。后续原始传输如改为拒绝重复成员，应在转成 Value 之前一致实施，不引入第二套取值语义。
+- request 的 local origin 由实际 Tauri 窗口入口建立；后续助手/MCP 只能经宿主内部窄门提交带能力的请求，不能从 JSON 自填 origin 取得权限。外部工具成功仅在相应结果明确后返回；committed 表示宿主已提交，applied 表示前端已确认安装，不能混称。排队/校验/预览不等于编辑或生成成功。
+- queued、未交付提交以及后续助手/MCP 的实际资源纳入同一退出初检/终检。单纯预览可在显式关闭时丢弃；不能因普通读取清除未交付或未知记录。实际网络/线程票据单独记账，不用逻辑取消释放仍在工作的资源。
+
+### 后续助手与 MCP 接线边界
+
+- 内置助手复用实际 preset_catalog 与原进程 Key owner 的来源水位，独立 Chat 用途授权；请求只含本工作台用户输入、获准图摘要、节点目录和本轮工具结果，不使用聊天 ExternalInput，不含伙伴聊天、人设或私密记忆。固定兼容 chat/completions 工具调用子集、有界轮数/工具数/正文，端点由预设解析；出站前、工具请求入队前和最终发布前均复验来源与授权。取消/撤权停止后续调用与迟到接纳，未知不自动重发。
+- 独立助手 HTTP 适配使用现有 desktop-adapters 的 reqwest/tokio/serde_json，不读取凭据、不授予权限、不承担工具执行。固定接口为 `assistant::request(&AssistantInput, key: &str)` 异步单次请求；AssistantInput 仅含 endpoint/model/messages/tools。消息为封闭 System/User/Assistant/Tool 枚举，Assistant 消息可含 content 和 typed function calls，Tool 消息只能关联既有 tool_call_id；ToolDefinition 的 name 及返回 ModelToolCall.name 只接受上述四工具，parameters 为由宿主提供的有界 schema。端点复用 generation::normalize_api_root 从受信预设解析，固定同 origin 拼接 chat/completions，HTTPS/字面回环 HTTP、禁代理/重定向/重试、连接 10 秒/总 60 秒。
+- 适配请求 JSON 固定 model/messages/tools/tool_choice=auto/parallel_tool_calls=false/stream=false/max_tokens=2048，不接受 URL/Header/Key/任意额外 body 字段。模型名最多 256 Unicode 字符，调用 ID 最多 128 字节且非空/不含控制字符；消息最多 32、序列化请求最多 1 MiB、响应最多 512 KiB；一次最多 4 个唯一调用 ID，单 arguments JSON 对象编码最多 256 KiB，回复文本最多 8000 Unicode 字符。没有工具调用时，空白回复不证明成功。工具结果与调用 ID 须一一匹配，禁止在未回答调用之间插入下一轮用户/助手消息；宿主总计最多 4 轮模型调用和 8 次工具请求。输入不合法或缺 Key 为 InvalidInput（零出站）；HTTP 4xx 为 Rejected，5xx/断连/坏包/不支持的响应/超预算为 Unknown。成功返回 AssistantResponse 的 content 与工具列表，不接受任意工具名或把自由文本解析成可执行命令；错误和 Debug 不包含正文、Key、完整端点或原始供应商响应。
+- MCP 采用显式开启的本机 Streamable HTTP JSON 响应子集，绑定字面 127.0.0.1 的随机端口，用进程随机 Bearer 凭据；无新依赖、无外部工具客户端、无脚本执行。开启绑定当时项目/打开代际，仅开放上述四工具；前端只在明确连接设置中展示本次连接信息，凭据不进入项目、模型、日志或工具结果。关闭/换项目/reload 作废旧凭据及后续操作；Host/Origin、请求大小/超时/并发、初始化/版本与工具 schema 必须在传输边界验证。
+- 此处冻结技术边界，不把尚未落地的助手/MCP 控制 DTO 当成可调用 API；第二批基于首批实际共用服务冻结其控制接口再派发。2026-10-27 匿名 AnySearch、MCP 官方传输页面和 OpenAI 官方工具调用页面均连接失败；未取得当日规范页面证据，不宣称最新规范或真实供应商兼容验收。需以真实回环 JSON-RPC/HTTP 与合成模型工具调用验明支持子集，并记录限制。
+- W2c 必测：本地未同步编辑后的旧图请求拒绝、请求/权限 ABA、跨项目/load 迟到、预览不改图、整批失败零半状态、协作许可 CAS 与撤回、媒体注入拒绝、整体撤销重做、未知提交与确认恢复/reload、保存/退出门；随后同一模型/外部 MCP 四工具结果一致、未授权零请求、取消与物理资源、真实窗口完整交互。W2b 已关闭回归全部保留；W2c 已于 2026-10-28 关闭，见 [阶段验收](REVIEW.md#w2c-阶段验收2026-10-28)。
+
+### W2c 助手与 MCP 控制协议（2026-10-28，修订 3，已实现并验收）
+
+共用图服务、来源门和实际图围栏已有候选实现。助手及 MCP 必须使用 authorize_tool_source / enqueue_tool_call / tool_output / validate_tool_source，工具定义统一来自 workbench_tools/schema.rs；不得直接读 generation 缓存或另写执行器。begin_tool_activity 返回由真实 worker 持有的 RAII 票据，最多 4 个物理活动；begin_tool_attention 的逻辑关注票据独立，未知结果须保留到用户明确确认。两者纳入同一退出初终检，跨撤权/换图仍保留实际资源，只有各自拥有方结束才释放。cancel_tool_request 只终结该能力的指定排队请求；cancel_tool_requests 用于整个来源关闭。已提交交付记录不会被取消回滚。
+
+助手使用独立的 prototype_workbench_assistant IPC、moe-workbench-assistant-v1 channel 和 prototype://workbench-assistant 通知。MCP 控制使用 prototype_workbench_mcp / moe-workbench-mcp-v1 / prototype://workbench-mcp。两个 Tauri 命令参数均为 { documentRevision, command }，只允许实际 workbench 窗口，沿用当前 W2a session/W2b document，不另起 attach；state 可传 null documentRevision，其他操作必须匹配当前 document。父子桥 envelope 与 tools 一致，通知只有 { revision }；父桥注入 document、精确解析所有字段、合并通知并封闭迟到回包。所有 ID、版本、水位、null 和错误脱敏规则沿用前文。
+
+~~~ts
+type AssistantPreset = {
+  id: string; label: string; protocol: string; endpoint: string;
+  defaultModel: string; credentialAvailable: boolean; supported: boolean;
+};
+type AssistantBinding = {
+  context: ProjectContext; presetId: string; model: string; endpoint: string;
+  catalogRevision: number; transmissionAllowed: boolean;
+};
+type AssistantRun = {
+  id: string; requestId: string; revision: number; source: ProjectContext | null;
+  presetId: string; model: string;
+  status: 'queued' | 'running' | 'waiting_tools' | 'succeeded' | 'failed' | 'cancelled' | 'unknown';
+  delivery: 'not_sent' | 'unconfirmed' | 'response_received';
+  resourceBusy: boolean; acknowledged: boolean; message: string | null; code: string | null;
+};
+type AssistantState = {
+  revision: number; documentRevision: number; documentSession: string | null;
+  context: ProjectContext | null; catalogRevision: number; presets: AssistantPreset[];
+  bindingRevision: number; binding: AssistantBinding | null;
+  runs: AssistantRun[]; activeResources: number; exitBlocked: boolean;
+};
+type AssistantCommand =
+  | { type: 'state' }
+  | { type: 'authorize'; context: ProjectContext; catalogRevision: number;
+      expectedBindingRevision: number; presetId: string; model: string }
+  | { type: 'revoke'; context: ProjectContext; expectedBindingRevision: number }
+  | { type: 'submit'; context: ProjectContext; catalogRevision: number;
+      bindingRevision: number; requestId: string; prompt: string }
+  | { type: 'cancel' | 'acknowledge'; runId: string; expectedRunRevision: number };
+type AssistantReply = {
+  state: AssistantState;
+  receipt: { operation: Exclude<AssistantCommand['type'], 'state'>; requestId: string | null; runId: string | null } | null;
+};
+type AssistantResult = { ok: true; reply: AssistantReply } | { ok: false; code: AssistantError };
+
+type McpState = {
+  revision: number; controlRevision: number; documentRevision: number; documentSession: string | null;
+  context: ProjectContext | null; enabled: boolean; serverId: string | null; endpoint: string | null;
+  clientConnected: boolean; activeResources: number; exitBlocked: boolean;
+};
+type McpCommand =
+  | { type: 'state' }
+  | { type: 'start'; context: ProjectContext; expectedControlRevision: number }
+  | { type: 'stop'; expectedControlRevision: number }
+  | { type: 'connection' };
+type McpReply = {
+  state: McpState;
+  receipt: { operation: 'start' | 'stop'; serverId: string | null } | null;
+  connection: { serverId: string; endpoint: string; token: string; protocolVersion: '2025-03-26' } | null;
+};
+type McpResult = { ok: true; reply: McpReply } | { ok: false; code: McpError };
+~~~
+
+- AssistantError 为 ToolsError 加 stale_catalog / stale_binding / unsupported_preset / credential_unavailable / transmission_denied / run_unavailable / resource_busy；run.code 只允许 provider_rejected / transport_unknown / source_changed / cancelled_locally / invalid_tool / limit_reached / start_failed / editor_unavailable 或 null。McpError 为 ToolsError 加 stale_control / server_unavailable / resource_busy / start_failed。只能返回固定码，不返回原始 HTTP/模型/线程/系统错误。
+- 助手目录与凭据继续复用现有 generation 接收的真实 preset_catalog 和原进程 Key owner，不能读环境、磁盘或另建凭据库。增加窄只读 Chat 配置解析方法时须保留实际协议、端点、目录来源代际和缺 Key 检查；只支持现有 openai-compatible Chat 子集，offline-fixture 必须不可发送。解析所得 Key 仅由内部 Rust 绑定/worker 使用，不进入任何 DTO/Debug。catalogRevision 来源沿用已有 owner 发布/Unknown 封闭路径，不能以端点/模型字符串相等代替来源复验。
+- authorize/revoke 对独立 bindingRevision 做 CAS（初始 1，每次成功都推进）；授权绑定项目/打开代际/document/目录来源及所选预设和模型，不修改伙伴 Chat 绑定。配置 Key、选择预设和打开面板都不授权外传。显示实际 chat/completions 目的地址及发送内容后，用户明确允许才可 authorize；选择与已授权绑定不一致时禁止发送。
+- 每次 submit 仅发送用户该次指令、通过共用围栏取得的图摘要/节点目录及本轮工具结果，不携带过去伙伴或助手对话。prompt 为 1–4096 Unicode 字符，允许普通多行/制表；空白指令拒绝。run.source 在初次实际 read_graph 后固定，准备前为 null；初次 read_graph/list_node_types 也走同一队列。每次最多 4 个模型 HTTP 请求、总计最多 8 次图工具请求（含准备），一次模型返回最多 4 工具；跨轮调用 ID 不得重复，工具调用参数经共用 ToolCall 校验，不执行自由文本命令。
+- 助手每进程累计最多 64 次 submit，requestId 不重复，最多 1 个运行中的 worker；runs 保留至多 64，正文总量有硬上限。网络线程、初始同步等待与工具等待都使用有界期限（工具等待最多 15 秒），不能无限等待 editor。每次实际出站前复验绑定/目录/能力，队列服务由共用门再验，最终发布再验；取消、撤权、换项目、reload 或来源改变后禁止后续请求和迟到内容发布。HTTP 出站及结果分类用已实现 assistant 适配，不自动重试 Unknown。
+- 运行终态与编辑提交分开：预览不是已应用，工具 committed 须等到 applied 或明确未知才能告诉模型“已应用”；取消不回滚之前已确认的草稿。cancel 只停止本地后续出站/接纳并终结本运行未服务请求，不承诺远端停止；resourceBusy 直到真实 worker 结束。已登记 unknown 保持关注直到显式 acknowledge；取消/撤权/换项目不把 unknown 洗成可静默退出的 cancelled。acknowledge 不释放仍在途物理资源，也不代替工具交付确认。
+- AssistantReply 的 state 命令只允许 receipt=null；authorize/revoke 的 receipt 中两 ID 均 null；submit 的 requestId 必须回显且 runId 非 null；cancel/acknowledge 的 runId 必须匹配命令而 requestId=null。run.message 仅最终已接纳的模型文字，最多 8000 字符；未知/失败只显示固定原因。UI 按 run.source 和本地编辑代际标识旧画布回答，不能把旧结果自动写入新图。
+- MCP 默认关闭。start 明确授权向连接的本机 MCP 客户端开放当前画布摘要和四图工具，权限固定在本次 project/openGeneration/document，协作许可仍独立、默认预览；使用 getrandom 产生至少 256 位进程 Bearer token 与不可猜 session，绑定 127.0.0.1:0 的实际端口，只开放 /mcp。stop 和所有 start/stop CAS 使用独立 controlRevision，活动状态更新不改变该水位。换项目/reload 自动失效 token/能力；新 start 必须重新授权，不从项目文件恢复服务。
+- MCP 仅支持固定 2025-03-26 Streamable HTTP JSON 响应子集：initialize、notifications/initialized、ping、tools/list、tools/call、notifications/cancelled；GET 返回 405，不宣称 SSE；DELETE 结束当前 MCP 会话并终结其未服务请求，不回滚已提交图。最多一个已初始化客户端会话，后续请求核对 Mcp-Session-Id 与协议版本；tools/list 使用共用 schema，tools/call 通过同一来源能力入队并等待匹配输出，不能把 WorkbenchState 完整 state/project 或恢复正文回给客户端。
+- TCP 请求只收有 Content-Length 的单个 HTTP/1.1 JSON POST，禁 Transfer-Encoding/重复关键 Header/流水线复用，响应 Connection: close；Header 最多 8 KiB、JSON 请求最多 512 KiB，读取/写入超时 5 秒，图工具等待最多 15 秒，并发连接最多 2。Host 必须精确匹配绑定的字面回环地址与端口，存在 Origin 的浏览器来源请求全部拒绝，无 CORS；每次含初始化都要求本次 Bearer token。协议/参数错误使用固定 JSON-RPC 错误，工具业务拒绝使用 isError，不泄露原文；解析、排队、提交和回应前都复验 session/能力。真实 HTTP/JSON-RPC 回环须覆盖初始化、发现、四工具、无权限/错 session/远端 Origin、超限、关闭、取消与未知；不宣称支持未测的外部客户端。
+- MCP connection 仅 start 成功回包或实际 UI 显式 connection 读取可非 null，state/通知/工具结果均不得携带 token。connection 的 receipt 为 null；start/stop receipt 匹配 operation/serverId。控制器关闭立即撤回 token 和后续入队资格，活动 worker 仍持有实际资源直到结束；空闲监听不阻止正常退出，接受新的连接活动必须经过共同退出门。未完成 RPC/图交付会阻止静默退出；不能用 stop 清除已提交交付记录。
+- 前端继续分别验证真实父窗口、同源、session、请求 ID、状态版本和当前 document。模型运行与 MCP 控制独立于工具泵：后两者只发控制命令，任何图读取/修改都由已接通的 tools 围栏完成。助手发起、状态未知、撤权/取消、提案预览/整体撤销、MCP 开关/连接信息、正常退出已实际真窗验收；该批于 2026-10-28 关闭，见 [W2c 阶段验收](REVIEW.md#w2c-阶段验收2026-10-28)。
+
+## 工作台助手与 MCP（2026-10-25 目标边界，W2c 已按此实现）
+
+用户明确保留裁剪版创作工作台的 Agent 聊天和 MCP，用于按需启用 AI 优化工作流，并复用现有 API 预设。W2c 已按以下边界实现本机回环助手与本机 MCP；真实供应商、外部 MCP 客户端、旧动画图发布/导出与质检执行仍未交付。具体 IPC 与权限以 W2c 已交付契约为准。
+
+- 复用 PresetRegistry 的配置、凭据引用、解析与版本检查，由宿主为工作台解析所选预设；助手和生成节点可分别绑定用途。已有 Chat/ImageGeneration 用途不等于已支持工作台工具调用或视频协议，按接线需求补齐用途/能力映射，不伪称现有枚举已覆盖。模型供应商凭据只在宿主适配边界使用，不作为图稿、助手正文、工具回包或 MCP 返回字段。
+- 内置助手围绕当前工作台项目工作，上下文来自获准的图快照、节点能力、参数和显式选定的素材/结果。复用预设不自动读桌宠聊天或私密记忆，也不继承伙伴发送许可；用户启用工作台 AI 时按所选项目、用途和预设建立相应调用上下文。
+- 画布工具初步包括读取图、查询节点能力、校验草稿、提交一组节点/连线/参数修改。内置助手和 MCP 入口调用同一受信实现；MCP 用于让已连接的外部 AI 操作获准画布，内置助手可以直接使用所选 API 模型，不依赖外部 Codex/Agent。MCP 对外连接方式及是否接入外部工具服务须按具体实现评估，不默认扩成任意命令或脚本执行入口。
+- AI 输出为修改建议或类型化编辑请求；宿主复验项目、图版本、当前编辑权限、节点与端口规则，再由既有草稿命令层提交。默认展示修改预览，用户启用协作编辑后可以直接应用受控草稿修改；一组修改应可整体撤销，批次校验失败不留下半组修改。切项目、重置、退出及迟到结果沿用归属与版本保护。
+- 草稿编辑与生成运行分开。若用户后续要求助手执行生成，须进入同一任务提交/取消与结果回执通道；不能以连线变更、优化完成或 MCP 调用成功冒充生成成功，未知结果不自动重发。正式素材采用与动画发布复用各自的提交裁决。
+
+## W2b 生成任务契约（2026-10-27，已验收）
+
+本节对应已实现并通过合成回环/真实桌面验收的 W2b，证据见 [W2b 验收](REVIEW.md#w2b-阶段验收2026-10-27)；真实供应商尚未验收。预设复用既有 PresetRegistry 发布的非秘密目录与配置校验，运行层已追加 VideoGeneration；宿主另记项目/用途授权和原进程凭据 owner。聊天传输的 ExternalInput 带聊天上下文，生成不复用该输入或调用聊天发送。保留 Rust/Tauri/Vue/React 分层和既有依赖，不引入新 SDK、全局凭据库或第二套项目文件格式。
+
+接口修订 2 的独立审查及后续实现审查已关闭授权排序、项目生命周期、结果采用、视频查询失败、物理票据与未知发布封闭等缺陷；采用使用下述宿主原子提交，不沿用早期缺少前置版本的 authorize/revoke 或仅在前端采用结果的接口。
+
+### 预设、授权与来源
+
+- 目录来自当前受信伙伴应用实际发布的非秘密预设配置，不扫描存档、不读取环境 Key、不从前端虚构预设。仅向工作台投影下述 PresetSummary，离线夹具明确不可生成。宿主使用既有 PresetConfig/PresetRegistry 校验和解析，新增 VideoGeneration 用途；图片和视频各自绑定用途，不更改伙伴的聊天绑定。
+- 工作台显式选择预设，并确认本项目、用途、模型与发送范围后，宿主才为该用途签发进程内授权。模型默认取预设值，用户可为该用途明确填写媒体模型；这是项目级绑定，不回写伙伴配置。端点只能由选中预设的受信配置解析，命令不能自填 URL、Header、Key 或凭据引用。
+- 进程 Key 只可在宿主原授权 owner 内解析，并在用户明确授予工作台使用后交给生成适配。工作台不能读取 Key，也不继承伙伴的 allow_transmission。目录/绑定须显式显示凭据是否可用，缺 Key 拒绝；不把空 Key 隐式当作匿名联网许可。API 预设页面仍是现有目录投影，不宣称已建全局库。
+- 宿主为目录维护单调 catalogRevision，内部固定原伙伴身份、选择代际、实际配置版本和独立凭据代际；更换 Key、清 Key、撤权、切伙伴及 A→B→A 都使旧授权失效，不能仅比较端点/模型字符串。读取、提交、实际出站前、远端查询及结果发布均复验来源；失效后禁止新增出站与结果采用，已发请求按准确取消/未知语义保留。用户可重新选择并授权，不能自动重绑最新伙伴。
+- 只外传用户明确提交的提示词、所选模型、固定尺寸和视频时长。项目图仅传给本地宿主校验；不发送完整项目、连线、未选素材、伙伴人设、聊天或记忆。W2b 支持文字生成图片/视频；素材编辑、多图输入和任意工具执行不在此协议内。
+
+### 项目身份与本地快照
+
+- 在 WorkbenchState 的受信同步边界内维护项目身份、打开代际、已校验图版本以及任务退出保护；不能用 W2a revision、前端 projectEpoch 或文件里的 version 代替。项目 ID 是宿主分配的 opaque 字符串，打开代际是宿主单调值，均不由 JSON 文件恢复成权限。另保留 documentRevision（初始为 1）和 documentSession（初始为 null）作为实际 iframe 装载围栏；它们不从项目文件恢复。
+- sync_project 复用既有 v1 项目及媒体预算校验，接纳完整的本地图快照。首次接纳分配 context；随后要求精确 expectedContext，节点/连线定义实际变化才推进 graphVersion，视口平移缩放不推进。保存不换项目身份；成功新建/替换、iframe 失去本地图后的显式恢复必须使旧项目打开代际及授权失效。单纯隐藏/切页不换代际。新旧状态变更与任务接纳/退出终检在同一受信同步边界串行，不能先放行 Quit 再登记网络资源。
+- W2b 的图快照仅供任务来源复验，尚不开放工具改图。W2c 在同一身份/版本服务上扩展图读取/校验/成组编辑，不能另建互不相认的图权威。前端每次提交和采用前同步当前图，并捕获本地 projectEpoch、editEpoch 与桥 session；异步阶段任何实际编辑/换图/断桥都禁止旧回调写回。
+- 生命周期映射固定如下：W2a discard/replace 成功时，在同一锁内作废 context、图快照及各用途授权，推进宿主打开代际；失败不变。普通 continue_editing 仅使保存/编辑票据失效，不换项目身份。每次实际 iframe load 后，由 Vue 父桥以新 W2a session 调用 attach；attach 在宿主同一锁内推进 documentRevision 和打开代际、作废 context/授权及旧逻辑保存票据，并推进 W2a 项目 revision，使旧页命令失效；保留原 dirty、物理保存资源和全部任务。即使原图 clean，也不能沿用旧 context。父桥先捕获 W2a 的丢图恢复要求，attach 失败或未知时不开放生成；隐藏/切页不调用 attach。
+- attach 用请求携带的预期 documentRevision 做 CAS，旧 load 的迟到 attach 不得覆盖新 load。同 session 已登记时仅允许当前 documentRevision 的幂等确认；当前装载仍须取得匹配成功回执或显式重读核实 documentSession 后才开放生成。父桥卸载前/每次派发前复验 load，所有后续生成命令在宿主复验 documentRevision；客户端 session 只关联实际装载，不单独授予权限。context 失效后仅当前已登记 session 可 sync_project 建立新 context。
+- 每个任务永久固定提交时的 context、sourceNodeId、预设及授权版本。sourceNodeId 为 null 或已接纳图中的文本节点，非空时提示词必须等于该节点的文本内容；手工提示词用 null。图改变不改写在途任务来源，不自动插入结果。旧图结果可在同项目/打开代际内预览；采用要求同步后的当前 context 与来源完全一致，且当前授权仍有效。换项目的结果不能进入新图。
+- result 读取仅提供预览/解码候选，不签发可延后使用的采用许可。浏览器完成媒体解码后调用 adopt_result，宿主在同一同步裁决内复验 document/context、原来源/预设/凭据及绑定版本、taskRevision、取消状态、退出门、节点/项目预算，构造并提交一个含该真实结果的新媒体节点，推进 graphVersion 和 W2a dirty/revision，返回新完整项目。提交是采用的线性化点：此前撤权则拒绝；此后撤权不回滚已经由用户采用的本地图。不能用“再查一次授权后由前端自由写图”代替这次原子提交。
+- adopt_result 期间前端冻结全部图编辑并保留旧稿；仅匹配 session/本地代际/期望 context 的回执可将返回项目作为一次可整体撤销的修改应用，不能走会清空历史的普通导入。失败保留旧稿；未知不重发采用、不自行解锁。显式恢复时先读 state，再用 read_project 读取匹配当前 context 的受信项目，由用户明确选择恢复后收口未知锁。查询本身不改图，不证明采用或保存成功。采用成功在宿主内同时标记任务 acknowledged 并释放独立结果缓存，结果字节仍作为项目内容受 W2a 保存保护。
+- 真正发送 adopt_result 前，前端通过 DesktopBridgeController.prepareExternalEdit 复用 W2a begin_edit 匹配回执取得正常编辑租约；不会将外部结果提交绕过为自由编辑权限。已有独立恢复锁、保存/替换/继续编辑或握手在途时拒绝。取得租约后再复验本地代际与 W2a 状态，成功采用后的撤销/重做继续走同一编辑门。采用未知期间任何本地图 sync_project 都禁止，避免旧稿覆盖宿主恢复依据。
+- 伙伴创建、切换、改名或配置发布为 Published/Unknown 时失效旧生成授权，Unknown 立即封闭生成凭据与后续接纳；Published 只有重新解析实际 owner 后才恢复可配置目录，不恢复旧授权。真实 HostWorker 命令及临时 buddies.v1 故障回归验证此边界，不以手动推进目录代际代替入口验证。
+
+### 固定命令与线格式
+
+新增 `prototype_workbench_generation { documentRevision, command }`，只允许实际 workbench 窗口。state 允许 documentRevision 为 null，以便父页初始化；attach 要求它等于当前 documentRevision；其余命令须等于当前已 attach 的 documentRevision。命令、嵌套对象、回包逐层拒绝未知字段。所有 revision、版本和代际均为正 JS 安全整数，溢出拒绝且不留下半状态。所有 null 字段都须显式传 null。
+
+projectId/taskId/requestId/presetId 最长 128 ASCII 字符，使用 `[A-Za-z0-9][A-Za-z0-9:_-]{0,127}`；sourceNodeId 保持现有同一节点 ID 规则，不收窄冒号支持。session 使用现有 W2a 非空字符串规则并限 256 字符。progress 是 0–100 的有限百分比，未知为 null，不接受越界或 NaN。model 为非空、不含控制字符的最多 256 Unicode 字符；prompt 1–4096 Unicode 字符，允许普通多行文本及制表，拒绝 NUL/其余控制字符。尺寸枚举与时长规则见传输节。
+
+```ts
+type Purpose = 'image' | 'video';
+type ProjectContext = { projectId: string; openGeneration: number; graphVersion: number };
+type PresetSummary = {
+  id: string; label: string; protocol: string; endpoint: string;
+  defaultModel: string; credentialAvailable: boolean; supportedPurposes: Purpose[];
+};
+type BindingView = {
+  purpose: Purpose; presetId: string; model: string;
+  bindingRevision: number; catalogRevision: number; transmissionAllowed: boolean;
+};
+type TaskView = {
+  id: string; requestId: string; revision: number; source: ProjectContext; sourceNodeId: string | null;
+  purpose: Purpose; presetId: string; model: string; bindingRevision: number;
+  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'unknown';
+  delivery: 'not_sent' | 'unconfirmed' | 'response_received';
+  progress: number | null; resourceBusy: boolean; canRefresh: boolean;
+  resultAvailable: boolean; acknowledged: boolean; code: string | null;
+};
+type GenerationState = {
+  revision: number; context: ProjectContext | null; catalogRevision: number;
+  documentRevision: number; documentSession: string | null;
+  bindingEpochs: { image: number; video: number };
+  presets: PresetSummary[]; bindings: BindingView[]; tasks: TaskView[];
+  exitBlocked: boolean; activeResources: number;
+};
+type GenerationCommand =
+  | { type: 'state' }
+  | { type: 'attach'; session: string }
+  | { type: 'sync_project'; expectedProjectRevision: number;
+      expectedContext: ProjectContext | null; projectJson: string }
+  | { type: 'authorize'; context: ProjectContext; catalogRevision: number;
+      expectedBindingRevision: number; presetId: string; purpose: Purpose; model: string }
+  | { type: 'revoke'; context: ProjectContext; purpose: Purpose; expectedBindingRevision: number }
+  | { type: 'submit'; context: ProjectContext; bindingRevision: number;
+      requestId: string; purpose: Purpose; sourceNodeId: string | null;
+      prompt: string; size: string; seconds: number | null }
+  | { type: 'cancel' | 'refresh' | 'acknowledge'; taskId: string; expectedTaskRevision: number }
+  | { type: 'result'; context: ProjectContext; taskId: string; expectedTaskRevision: number }
+  | { type: 'adopt_result'; context: ProjectContext; taskId: string; expectedTaskRevision: number;
+      naturalWidth: number; naturalHeight: number; position: { x: number; y: number } }
+  | { type: 'read_project'; context: ProjectContext };
+type GenerationReceipt = {
+  operation: Exclude<GenerationCommand['type'], 'state' | 'result' | 'read_project'>;
+  context: ProjectContext | null; taskId: string | null; requestId: string | null;
+};
+type GenerationResult = {
+  taskId: string; source: ProjectContext; purpose: Purpose;
+  mimeType: string; bytes: number; dataUrl: string;
+};
+type GenerationReply = {
+  state: GenerationState; receipt: GenerationReceipt | null; result: GenerationResult | null;
+  project: { context: ProjectContext; projectJson: string } | null;
+};
+```
+
+- authorize 就是用户独立允许发送的操作，点击前必须展示实际目的端点、用途、模型、发送内容与撤回入口；不在页面加载或预设选择时暗中调用。PresetSummary.endpoint 为宿主校验并解析后的 API 根，前端仅按固定用途展示其 images/generations 或 videos 目的路径，不接受用户改写。bindingEpochs 两种用途初始均为 1，即使没有绑定也保留；authorize/revoke 要求 expectedBindingRevision 精确匹配该用途水位，成功均推进（包括未授权时撤回），删除/新建/来源失效同样推进而不重用，阻止旧 authorize 越过后来的 revoke。revoke 立即失效该用途授权，取消其未结任务的本地结果接纳。
+- 界面所选预设/模型与当前用途已授权绑定不一致时，提交保持禁用并要求明确更新授权；不能展示新选择的端点/模型，却继续使用旧绑定发送。授权状态须关联实际 catalogRevision、bindingRevision 和当前选择，配置编辑本身不签发许可。
+- receipt.operation 必须匹配命令，submit 的 requestId 必须原样返回，其他操作 requestId 为 null；submit/cancel/refresh/acknowledge/adopt_result 的 taskId 非 null。sync_project/authorize/revoke/adopt_result 的 receipt.context 为操作后的 context，cancel/refresh/acknowledge/submit 则为任务 source，attach 为 null。state/result/read_project 的 receipt 为 null；仅 result 命令的 result 可以非 null，仅 adopt_result/read_project 的 project 可以非 null。
+- adopt_result 的自然尺寸须为 1–100000 的整数，位置为绝对值不超过 1000000 的有限数；这些是解码测量值，不授予素材合法性，宿主仍复验其缓存的真实媒体字节与签名。宿主分配不冲突的新节点 id，固定 type 为任务 purpose、title 为“生成的图片/视频”、metadata 为该结果内容/真实字节数/MIME/自然尺寸及 success，显示宽高按自然比例缩至最大边 480、每边至少 1；任何容量/节点校验失败不得标记任务已采用。前端不得把任意 projectJson 或任意候选媒体传给 adopt_result 逃过结果来源检查。
+- submit 先校验授权、来源、图版本、参数和容量，再登记任务并启动适配；返回只证明任务受理。requestId 仅做同项目/打开代际内的重复检测；同 ID 不二次出站，也不隐式重试。任务 id 由宿主签发，不能由 requestId 推导权限。前端未知提交通过 state 中的 requestId 和 source 找对应回执关联，不得据“列表暂时没有”自动重发。
+- result 只返回匹配任务的内嵌媒体候选；不接受远程 URL 或任意路径。它不是正式素材发布，也不能清媒体 dirty。acknowledge 仅用于明确放弃任务关注/独立结果缓存，不证明图已采用或文件已保存；实际采用只走 adopt_result。unknown 的放弃须有明确提示，不能通过普通查询、取消保存或新建项目暗中完成。
+- 错误使用 `{ ok: false, code }`，成功使用 `{ ok: true, reply }`；IPC 和父子桥共用这层结果。code 冻结为 W2a 七种桥错误，以及 `stale_context / stale_catalog / stale_binding / stale_task / invalid_project / invalid_parameters / unsupported_preset / credential_unavailable / transmission_denied / capacity_exceeded / duplicate_request / task_unavailable / result_unavailable / resource_busy / exit_in_progress`。TaskView.code 只允许 `cancelled_locally / source_changed / provider_rejected / transport_unknown / invalid_media / capacity_exceeded / start_failed` 或 null；不透出第三方响应、原始异常、凭据或系统路径。
+- React 与 Vue 仍严格校验同源及实际 contentWindow。生成使用独立 channel `moe-workbench-generation-v1`，沿用已经就绪的 W2a session，无第二套 ready/init。请求精确 `{ channel, type: 'request', session, id, command }`，回复精确 `{ channel, type: 'reply', session, id, result }`；id 为该 channel 内单调正安全整数。父桥要求当前 W2a load/session 已就绪且宿主 attach 成功，调用 IPC 时注入自己保存的 documentRevision，并绑定异步回调的发起 load；旧页回包不能给新页建立 context 或授权。attach 仅由父桥生命周期发起，子页 command 白名单不包含 attach；子页不能自填 documentRevision。父桥 attach 后须重读 W2a 项目状态并转发，子页不得以装载前的旧 revision 发起 sync_project。
+- 父页在 attach 收口及每次有效重读后向本次子页推送精确 `{ channel, type: 'state', session, state }`，state 为 GenerationState；当前读取失效时可为 null，只表示生成连接不可执行，不能清采用未知锁。React 必须消费该推送，不能要求用户再次查询才完成连接或看到任务终态。双方所有回执/读取/推送共用 revision 水位，迟到低版本不回退；同版本异内容失败封闭。父桥失效后仍保留显式 state 恢复通路，先核实宿主 documentSession 与当前 W2a session，再恢复执行资格，不能让“重新读取”永久停在 stale_session。
+- 生成快照不得广播正文或配置。可新增事件 `prototype://workbench-generation`，只含 `{ revision }` 失效通知；父页按实际窗口鉴权重读。事件不作为权限证明。前端也可合并有界本地 state 查询，状态查询不会发起供应商请求；远端 refresh 由用户明确点击。读取失败立即使对应展示不可执行，不能继续消费旧授权。父子桥单次最多 4 个在途请求，sync_project 最多一个，禁止自动重发变更。
+- 状态重读的界限针对并发与重复通知，不是整个页面生命周期只允许两次读取：最多一个在途读取加一个待刷新标记，连续后续任务变化仍需呈现；查询与通知合并，卸载/换 load 终止旧轮。成功但未采用的结果也必须有明确“放弃结果”入口；只关闭预览不等于处置任务，不能让不采用的用户被退出门永久卡住。
+
+### 传输子集与任务终态
+
+- 新传输放在共享桌面适配层；输入仅为不可变生成输入和当前任务凭据，不含 ExternalInput。复用既有 HTTPS/字面回环 HTTP 校验、无代理、无重定向、无重试、连接与总超时策略，出站由宿主登记的票据驱动。适配不签发权限，不决定图提交，也不向浏览器返回鉴权头。
+- 端点只接受预设给出的 `/v1`（可有受信前缀）或以 `/chat/completions` 结尾的既有聊天端点，从该固定根派生 `images/generations`、`videos`、`videos/{id}` 与 `videos/{id}/content`；不接受任意相对路径或从服务响应取得下一跳 URL。视频 provider id 只允许有界 ASCII 字母/数字/下划线/短横线，作为单个路径段构造。
+- 图片子集：POST JSON `{ model, prompt, n: 1, size }`，只接纳 `data[0].b64_json` 内嵌结果，禁止跟随响应 URL。尺寸仅 `1024x1024 / 1536x1024 / 1024x1536`。视频子集：POST multipart 纯文本字段 `model/prompt/size/seconds`，接纳有 id 的 `queued/in_progress/completed/failed`；用户 refresh 对固定 id GET 状态，completed 后由宿主 GET 同源 content。视频尺寸仅 `1280x720 / 720x1280`，时长 4/8/12 秒；图片 seconds 必须为 null。无附件 multipart 可用现有 HTTP 依赖编码，正文不得突破固定字段或注入边界。
+- 以上是本项目明确支持的协议子集，模型名由配置给出，不硬编码当前可用模型或宣称所有兼容网关支持。2026-10-27 官方文档搜索及页面读取遭遇 TLS 连接失败，未取得当日页面证据；实现必须先经真实回环 HTTP 验证，真实供应商兼容/账户可用性仍待实际授权验收。参考入口为 [图片接口说明](https://developers.openai.com/api/docs/guides/image-generation) 与 [视频接口说明](https://developers.openai.com/api/docs/guides/video-generation)，这些链接不作为本次已在线核实的证据。
+- 本地 queued/running 反映任务进展；delivery 单独表示发送证据。提交 POST 的 HTTP 4xx 证明本次请求被拒，可为 failed；视频 POST 已有 id 后，状态查询/content 的任何 4xx、5xx、断连、坏包或超限都只证明本次读取失败，任务转 unknown 并保留原 id/提交证据/关注保护，可显式再次查询，不能伪造生成失败或解除退出门。只有匹配原 id 的供应商明确 failed 状态才能证明视频生成失败；返回不同 id 不得替换原关联。所有阶段的 5xx、断连/超时、成功状态但坏 JSON/未知 schema/超预算/不支持返回媒介均保守为 unknown；预检失败/线程未启动可证明 not_sent。仅拿到完整、预算内、签名和 MIME 一致的内嵌结果才 succeeded。
+- HTTP 构造须防正文越过边界：multipart 分隔符不得出现在任一字段中，模型值同提示词均不能注入附加字段；多行提示词不能为防注入而整体禁用。媒体 Content-Type 按精确 MIME token 解析并核对签名，拒绝 video/mp4evil、空内容和伪 MIME；图片按真实签名识别支持格式，视频只接项目已有格式。根 URL 拼接保持原 origin，即使原 path 以双斜线开始也不能因 URL join 变成新 authority。输入/响应的 Debug 必须隐藏提示词、媒体字节、完整 URL 与供应商 id。
+- cancel 的语义是停止本地后续出站与结果接纳，不调用未经核实的远端取消/删除接口，也不声称退款或撤回已发送内容。已发送者保持 delivery 的真实证据并显示“已停止接收，远端可能仍在处理”。在途网络资源未结束时 resourceBusy 继续为 true；迟到成功不得覆盖 cancelled 或被撤权的结果。刷新只查询已知远端任务，unknown 提交没有 id 就不能凭空恢复，绝不再 POST。
+- 已登记 unknown 的任务不会因为 cancel、来源失效、换项目或换装载变成可静默退出的 cancelled；这些操作只停止后续查询/采用，保留 unknown 和关注保护，直至用户明确 acknowledge。原任务及未结证据不可因重建图或目录而从列表消失。
+- 每进程累计最多 64 个任务，最多 2 个物理请求，目录最多 32 项，提示词最多 4096 Unicode 字符、模型最多 256 字符。单图片原始字节 12 MiB、单视频 32 MiB；所有在内存保留的结果总计 64 MiB，接纳前预留容量，并包括取消后尚未释放的物理资源。图片 JSON 包络另限 17 MiB、视频状态 JSON 64 KiB；流式读体在分配前检查上限。项目仍为 96 MiB/128 节点/512 连线。容量不足显式拒绝，不淘汰未确认结果来伪造可用空间。
+- 任一 queued/running、未确认 unknown、未处置成功结果或实际网络资源都阻止整应用静默退出；媒体保存/清空及旧动画处置不清任务。未知任务须显式 acknowledge，且只有物理资源释放后才可放行；cancelled/failed 在资源已释放后可关闭，不要求用户再放弃不存在的结果。退出初检、聊天/管理稿确认后的终检均检查任务，并聚焦同一 workbench 的任务提示；获得退出门后 sync/authorize/submit/refresh 和新编辑全部拒绝。切项目只失效旧结果采用及授权，保留旧任务的取消/放弃入口和退出保护。
+
+### W2b 验收门
+
+正式回归及同版真窗已覆盖缺 Key/未授权零请求、用途隔离、伙伴/Key/预设 ABA、端点和字段注入、来源节点/图版本/打开代际、重复提交及变更未知不重发、图片真实字节/视频排队与轮询/内容获取、4xx/5xx/坏包/超限、取消后迟到成功、项目切换、实际网络资源与退出初终检、结果明确采用/一次撤销、保存重开往返及 W2a 双稿保护。网络测试只用回环服务与合成 Key/PNG/WebM，真窗使用临时 data/profile；测试分层、具体覆盖与证据见 REVIEW，不声称真实供应商通过。下一阶段 W2c 扩展同一受信项目服务；W2b 的图快照只在 sync_project/采用等边界更新，不能冒充持续同步的助手/MCP 图权威。最终 W3 仍须同版集成收口。
+
+## W2a 桌面桥接施工契约（2026-10-26，已验收）
+
+本节约束 W2a 两侧接线；实现与阶段验收见 REVIEW。保留唯一 `workbench` 原生窗口与 main 的 `prototype_workbench { command: { type: "open" } }` 入口。Vue 外壳默认展示素材画布，以常驻本地 iframe 装入独立构建的 `workbench/index.html?desktop=1`；另一页保留既有 Vue 动画编排与编辑保护，切页和隐藏不卸载编辑器。主窗动作页及 Rust Animator 不变。Vue 构建不得编译 React 源码，不新增窗口或通用文件/网络插件。
+
+### 窗口与消息
+
+- React 桌面模式只通过 Vue 外壳代理固定项目命令，不调用伙伴、聊天、记忆、预设或任意 Tauri 命令。普通独立浏览器仍可本地预览和下载；带 `desktop=1` 时桥未就绪必须锁定编辑，不能退回浏览器保存并声称已保存。
+- 消息 channel 固定 `moe-workbench-desktop-v1`。子页先发送精确 `{ channel, type: "ready" }`；父页回复 `{ channel, type: "init", session, state, theme, recoveryRequired }`。父页为每次 iframe load 分配新 session（非空随机字符串），`state` 是下述项目状态，`theme` 为 `{ hue, chroma, mode }` 或 null，`recoveryRequired` 为布尔值。双方必须同时校验实际 `event.source`、本地同源 `event.origin`、精确字段和 session；发送目标使用精确 origin，不用星号。ready 仅用于初始化，不授予调用权；旧 load/session 的回包不得生效。
+- 父页在设置 iframe src 前安装监听，缓存早于 load 的 ready，等本次 load 的 session 和启动状态就绪后发送 init；重复 ready 只重发当前 init，不轮换 session。子页只在初始化或明确重建连接时接受 init，同 session 重发不得重置编辑/待决请求；已经建立连接后不能接受迟到的其他 session。首次 boot 的 ready 不能依赖父页已经收到 load。
+- 请求为 `{ channel, type: "request", session, id, command }`，id 为本会话内单调正安全整数。父页只接受下述命令，限制请求体与并发量；回复为 `{ channel, type: "reply", session, id, result }`，result 精确为 `{ ok: true, reply }` 或 `{ ok: false, code }`，code 只用固定安全错误码。未知、超时或通道卸载不自动重发变更。
+- 桥错误码冻结为 `invalid_command / invalid_reply / bridge_unavailable / bridge_busy / stale_session / unknown_result / request_timeout`；父子两侧仅接受此枚举，界面映射为固定用户文案，不显示原始错误码或 invoke 错误。父页已经派发的调用异常按 unknown_result 处理，不能假定未执行；无效回包与变更超时同样保留未知锁。请求和编辑意图队列必须有界，状态查询合并并发；恢复入口可用不能依靠自动重试变更。
+- 状态与主题推送分别为 `{ channel, type: "state", session, state }` 和 `{ channel, type: "theme", session, theme }`。状态按 revision 单调接收；父页复用已有主题接收代际及启动补拉，React 只跟随，不能上报。卸载清理监听及待决请求。消息不得夹带伙伴身份、正文、路径或凭据。
+- theme 为 null 只表示尚未取得初值；应用回到默认主题时仍转发完整默认三字段，不能用 null 代替复位通知。初值补拉与后续主题订阅均须接入；只注入 CSS 变量而没有实际样式变化不算主题验收。
+- 卸载只使前端请求失效，不代表宿主变更未执行。父页跨 iframe load 保留已转交变更的未结/未知记录：存在旧请求未收口，或新页没有与 dirty/busy 对应的本地图时，init 的 recoveryRequired 为 true。该锁不由普通 state 查询或推送清除；新 session 在显式匹配版本的继续编辑、清空或经确认的项目替换成功之前不得编辑/保存。恢复握手须推进宿主版本使旧命令/保存票据失效，旧完成不能解除新会话的锁。界面不能把重载后丢失的内存图声称为已恢复；正常切页、关闭隐藏及重开不重载 iframe。
+
+### 媒体项目命令与回执
+
+新增固定 `prototype_workbench_project { command }`，仅实际 `workbench` 调用窗口可用，命令与嵌套形状拒绝未知字段。项目状态精确为 `{ revision, dirty, exitBlocked, busy }`；revision 是正 JS 安全整数。回复精确为 `{ state, receipt }`，普通命令 receipt 为 null。`prototype://workbench-project` 事件只含上述状态，不广播项目正文或回执。
+
+dirty、busy 或 exitBlocked 任一可见变化都必须推进 revision；相同 revision 只能对应相同状态，接收方拒绝同修订不同内容。保存开始进入 busy 时推进版本，内部票据同时固定请求 expectedRevision 和开始后的版本；退出提示等仅呈现变化可推进版本但不擅自撤销已受理的保存票据，实际发布仍复验票据是否有效及退出门。保存完成/取消/失败退出 busy 也推进版本；继续编辑/替换/清空明确使旧票据失效。状态查询与事件不能代替变更调用的匹配回执，也不能解除前端独立在途/未知锁。
+
+| command.type | 额外字段 | 行为 |
+| --- | --- | --- |
+| `state` | 无 | 只读当前媒体状态。 |
+| `begin_edit` | `expectedRevision` | clean 时先标 dirty 并推进版本，确认后才接受首次实际图修改；退出已获放行或 busy 时拒绝。 |
+| `replace` | `expectedRevision` | 为已验证的本地导入推进版本并标 dirty，使旧操作失效；用户确认替换后才提交，回包匹配后才替换本地图。导入提示仍需保存。 |
+| `discard` | `expectedRevision` | 显式新建/清空当前媒体项目；推进版本、清 dirty/退出提示，不处置动画稿；只在匹配成功回执后清空本地图/选择/历史。允许 clean 项目显式新建。 |
+| `continue_editing` | `expectedRevision` | 显式保留本地图、推进版本并置 dirty，取消媒体退出提示并使旧在途操作失效；clean 但回执未知时也允许保守恢复。 |
+| `save` | `expectedRevision`, `projectJson` | 冻结本次媒体编辑、保留原 dirty，在原生另存为选择后写入；没有前端路径参数。下述写入规则与回执成立才清 dirty。 |
+
+保存 receipt 精确为 `{ status: "written" | "cancelled", expectedRevision, committedRevision, fileName }`；`fileName` 在 written 时仅为文件名，在 cancelled 时为 null。expectedRevision 绑定发起版本，committedRevision 对应回复 state.revision；取消保留原图及 dirty。错误不伪造 written，失败保留草稿；成功保存只更新保存状态，绝不清空图或历史。前端须复验 session、请求、发起版本与本地项目/编辑代际，迟到成功不能清掉新稿。
+
+保存入口按 W1 的 `moe-buddy-workbench-project` v1 格式与硬预算校验：最多 96 MiB UTF-8 项目，128 节点、512 连线，固定节点/字段/引用规则，媒体仅允许已支持的内嵌本地 data 内容，不按文档中的 URL 或路径读取资源。由 Rust 调用 Windows 原生保存选择器（可扩展已有 windows-sys feature，不新增依赖），只写本次显式选定的目标；临时文件写完并同步后发布，避免失败截断已有项目。busy 包含选择器和 I/O，不能持状态锁等待选择器；开始和提交复验版本/退出门，在途由内部操作票据绑定。并发保存拒绝；继续编辑使旧票据失效后，旧操作不得发布文件或清 dirty。发布与状态裁决之间须防止新操作穿插；无法确认写入时保持未知，不自动重试。
+
+W2a 只建立媒体编辑租约和文件写入边界，图稿仍在本地编辑器，不能把该租约、project-format 或 graph-api 当作 W2c 的受信项目身份/图版本服务。首次实际修改前握手；选择、查看、视口、主题、切页及打开窗口均不标 dirty。保存/清空/替换在途及未知时锁住所有图变更（含键盘、参数、连续手势、媒体异步完成与撤销重做），只保留显式查询/继续编辑恢复。解析或媒体验证失败保留原图；异步导入期间的新编辑使旧导入失效。
+
+逻辑保存票据与物理选择器/I/O 资源分开：显式继续编辑可使旧票据失效并解除逻辑 busy，但旧任务结束前仍占用唯一保存资源；再次保存、退出初检及退出终检均复验该资源。RAII 释放后，已无 dirty/busy 的资源等待提示随版本推进清除。取消保存保留原 dirty；dirty 的退出提示可以保留，前端不得把这种匹配 cancelled 回执当作未知。clean 保存取消及确认替换项目会清除已经过时的媒体退出提示。
+
+父桥所有读取及变更回调都绑定发起 load；旧回包只能按归属收口自身记录，不能为新页建立初始状态或解除其恢复要求。跨 load 的单调状态水位仍保留，防止迟到旧事件或查询把新页初始化为 clean。本次装载须取得有效读取或事件后才能初始化。
+
+既有同步 store 提交接口保留实际节点/布尔/校验结果语义，不将排队意图冒充已提交。上层捕获类型化编辑意图，等待许可后复验项目代际、实际编辑代际和目标仍有效，再同步提交；校验失败或无实际改动不预先取得编辑租约。手势按下只建立候选，首次有效位移才握手；手势结束/取消后不重放迟到动作，连续输入不得丢首字符或串到其他选中节点。异步文件/媒体导入绑定随实际图修改推进的编辑代际，不能仅凭 projectEpoch 判断仍有效；任何真实修改、替换、清空、断桥及新加载都按归属使旧候选失效。
+
+### 退出与资源
+
+既有 `prototype_workbench` 三字段状态继续只描述旧 Vue 编辑器，不能拿媒体回执清除它。宿主在同一同步边界协调旧稿、媒体稿和退出 owner：任一 dirty 或 busy 均阻止 Quit；仅两边都清且无在途才取得退出门，之后两边新编辑都拒绝。被阻止时仍恢复/聚焦同一个窗口，外壳呈现对应页的退出提示，两边都有稿时允许逐页处置。系统退出、聊天/管理稿后续确认与 owner 释放沿用既有规则；清空一个编辑器不是另一个的丢弃授权。
+
+React 产物复制到 Vue dist/workbench，Vite 使用相对子路径。生产不依赖 dev server 或远程站；CSP 只增加本地 frame/self 与图片/视频需要的 data/blob，不放宽脚本、外网 connect 或任意文件读取。iframe 常驻，关闭窗口继续 hide；桌面主题跟随主窗。构建及一键试用脚本必须包含两个前端，使用临时 data/profile 及合成素材验收。
+
+## 创作工作台界面与通知契约（2026-10-24）
+
+本节继续描述旧 Vue 动画/生成编辑器。独立 `workbench` 窗口由新版主窗“工作台”入口打开，固定本地页面、默认隐藏，重复打开只恢复/聚焦同一窗口；关闭工作台隐藏并保留本次编辑。旧编辑器提供动画/生成画布、规则节点与模型连接参数界面，仍未接真实模型、素材处理、动画运行校验/预览/发布或旧图稿文件保存；React 媒体项目另按上节保存。图稿不归聊天/伙伴管理稿所有，不读取聊天凭据或获得其发送许可。
+
+宿主 IPC 为 `prototype_workbench { command }`，严格拒绝未知字段；命令 `type` 是 `open / state / begin_edit / discard / continue_editing`，后三种带必填 `expectedRevision`。open 仅 main，编辑类命令仅 workbench，state 仅 main/workbench；pet 和未知来源拒绝。回复及 `prototype://workbench` 通知只含 `{ revision, dirty, exitBlocked }`，版本为正 JS 安全整数且单调，不包含图正文、路径、伙伴、聊天、记忆或密钥。窗口 capability 只提供事件监听/取消监听，不提供文件/网络/创建窗口或其他业务命令权限。
+
+- 首次编辑先确认 begin_edit 才接受本地草稿命令；编辑定义、画布布局与在途动画分离，前端不执行生成或动画状态机。清空在途或未知期间锁定编辑，回包/事件单调处理；无业务回执时不得伪称清空成功。
+- 时序边条件表单可以暂存未完成的类型/名称/比较值，明确标记未提交；“应用条件”原子提交整组字段。布尔相等条件显式保留 true/false，完成/循环边界条件不混入名称或比较值。切换选中对象、撤销等按界面提示放弃未应用表单，不能将其提交给另一条边。节点/画布访问器返回独立快照；复制在分配 ID 或写入历史前校验全部目标坐标，越界整次拒绝。
+- discard 按精确版本从 dirty 转为 clean，并推进版本；本地两类草稿/历史只在对应成功或可证明完成的更新 clean 状态后清空。相同版本 dirty 查询不能证明旧 discard 未执行，不能据此提前解锁。
+- 显式 continue_editing 对匹配版本的 dirty 状态可受理，不要求 exitBlocked；保留 dirty、清除退出提示并推进版本，使尚未执行的旧版本 discard 失效。若旧 discard 已先执行则恢复请求被拒，随后据权威状态收口；前端保留操作代际，旧失败回包不能重新锁住后来一轮编辑。未知操作不自动重发。
+- 整应用 Quit 在丢弃聊天/管理稿及释放应用前检查工作台；dirty 时阻止退出、呈现工作台。清空工作台后需重新发起退出，沿用其他草稿确认，不能把一个窗口的清空当作其他草稿的丢弃授权。工作台退出门绑定有效 Quit 请求，取得门前校验业务上下文；取消、失败、陈旧请求按归属释放，已经确认进入应用关闭的门保持锁定直到进程结束。
+- 系统 ExitRequested 在 worker 尚存活时进入同一 Quit 邮箱，不能通过 stop 直接释放应用跳过草稿保护。worker 完成收口后，最终退出才放行。
+
+Tauri 2.12.4 的通用 Any 监听可接收按 label 定向的事件，`emit_to` 不作为读取授权。`prototype://snapshot` 因此只发送 `{ revision }` 失效信号，完整业务投影仅通过原 main 专属 snapshot/dispatch 回复返回。主窗合并通知重读，最多一个在途读取和一个待刷新标记；同 revision 也可触发重读，以保留宿主呈现/管理回执更新。成功的自动重读只协调权威投影，不清除命令错误；通知中的业务错误不替换原命令错误，显式重读和成功命令回执才按修订收口。释放监听后不消费迟到查询；pet/workbench 即便监听到失效信号，也不能取得完整快照。管理丢弃回执、撤权清理、Unknown 和迟到回包继续遵守原规则。
+
+真实 Windows 窗口、编辑恢复和跨窗读取隔离证据见 REVIEW；界面通过不代表真实供应商或外部 MCP 验收，旧动画图保存/发布/导出与质检执行仍未交付。
+
+### v2 浮窗排序补修（2026-10-26，已实现）
+
+W0 独立审查确认业务 revision 属于各伙伴应用，不能拿它给所有浮窗全局排序；同业务 revision 也可能有新的关闭确认等呈现状态。bubble/menu 窄视图增加 `presentationRevision`，直接映射宿主现有全局呈现计数，不由前端猜测或重新计数。业务 revision 保留原义；三类通知仍只有 `{ revision }`，真正落地根据鉴权重读取得的呈现修订及请求代际判断，不能恢复正文事件。
+
+气泡草稿队列在接受编辑时捕获完整伙伴/会话预期；切换作用域后取消旧队列，不把旧文本与新预期拼成请求。未同步正文最多保留四个稳定伙伴/会话槽位，目录修订推进后可以恢复到原伙伴/会话输入框，但不自动重新派发；派发仍要求当次用户意图和完整版本预期。撤权或卸载清除；晚到旧回执不能改写新输入或释放新作用域的发送锁。通知查询与显式查询共享排序及撤权保护，较新的同业务修订呈现可以生效。
+
+主题的监听和启动补拉共享接收代际。查询期间收到有效新事件就丢弃旧查询，解除订阅/卸载后取消重试与应用；通过同一回调设置 html 及各窗 `.themed` 内联变量，不能仅写 html 后被容器默认值覆盖。实现及关闭证据见 REVIEW 的 W0/W1 阶段验收；此处不授予工作台上报主题或读取伙伴正文的权限。
+
 ## C 素材包与播放器施工契约（2026-10-19）
 
 以下为已交付的阶段4/C现行契约，Windows工程及合成范围的证据与限制见[C验收](REVIEW.md#c-阶段验收2026-10-20)。素材是本地呈现数据，不是档案权威、模型输入或授权入口。新模块留在Tauri宿主适配；Animator及ClipPlayer继续使用现有运行层契约，核心不接触文件或解码器。
@@ -77,7 +474,7 @@
 
 ### B 档案提交回执与编辑协调（2026-10-19）
 
-快照新增必填 `buddyCommit`，为null或 `{ kind, fromBuddyId, fromRevision, toBuddyId, toRevision, managementVersion }`。kind只允许 `create_buddy | switch_buddy | rename_buddy | configure_model | select_preset`；ID遵循伙伴规则，修订是正安全整数，toRevision等于fromRevision加一；managementVersion为非负安全整数。回执只含最近一次已成功档案动作的控制信息，由宿主在持久化和所需运行绑定实际完成后签发；创建/改名使用精确提交版本，其他动作捕获受理时的管理状态版本。回执不含正文、Key、路径或执行票据，不落盘，启动/撤权时为null，不证明其他Unknown已解除。
+快照新增必填 `buddyCommit`，为 null 或 `{ kind, fromBuddyId, fromRevision, toBuddyId, toRevision, managementVersion }`。`kind` 取 `create_buddy | switch_buddy | rename_buddy | configure_model | select_preset | bind_chat_usage | update_connection`，与共享夹具 `buddyCommitKinds` 一致。ID 遵循伙伴规则，修订是正安全整数，`toRevision` 等于 `fromRevision` 加一，`managementVersion` 为非负安全整数。宿主在档案持久化和运行绑定完成后签发最近一次动作的回执。创建和改名使用精确提交版本，其他动作捕获受理时的管理状态版本。回执只含控制信息，在启动或撤权时为 null。Unknown 仍按原请求核查。
 
 普通快照修订推进仍不能使旧排队编辑取得新context。当前操作的成功回执若精确匹配发起伙伴/修订、动作、管理版本及仍有效的本地编辑代际，可协调到回执指定的新context并消费相应成功结果；事件先到、调用回复先到或丢失后重读均按同一证据处理。无匹配证据或已有更新编辑时保留文本与退出保护，不清API Key输入或回填旧配置。成功模型保存须正常清除已提交的密码输入并退出脏状态，不要求用户随意再改一个字符才能继续。
 
@@ -86,6 +483,117 @@
 创建/改名提交正文、表单快照、编辑信号及管理保护版本还须在首次等待前一同捕获。聊天或管理同步等待后若表单/版本已改变，取消本次提交并保留新稿；不能把旧正文与等待后取得的新版本拼成一份提交。用户再次显式保存时重新捕获当前完整意图。
 
 宿主在自己的成功配置/预设提交后，将匹配旧context的现有管理状态受控绑定到新context，保留尚未消费的dirty/kind/version；不把更新编辑当作已保存，也不放行旧context队列。前端显式点击保存可以在当前获准context下重新同步当前表单作为新的用户意图；这与后台旧队列自动改用新修订不同。创建/改名沿用精确提交版本的消费。故障测试针对当前buddies权威文件及真实提交阶段，不能继续用旧settings文件制造不相关故障。
+
+### C1 应用级连接预设与用途配置契约（2026-11-28）
+
+连接预设是应用级受信目录：连接拥有名称、协议、服务地址、地址种类和凭据，不拥有模型与参数；伙伴的聊天用途引用连接，并独立保存模型与受支持参数。目录规则在 `moe-chat-app` 的 `ConnectionCatalog`，地址与参数校验在运行层 `ConnectionConfig`，文件与旧档兼容由 `moe-desktop-adapters::BuddyStorage` 收口。首批只接通聊天用途：Vue 页面由 C2、HTTP 发包由 C3 接入；连接测试命令与用途复制粘贴见下文 [C2 小节](#c2-连接测试与用途复制粘贴2026-11-28)，跨重启记住 Key 不在契约内。
+
+**地址种类。** `endpointKind` 为 `complete` 时保存的是历史完整端点，原样发送、永不追加路径；为 `service_root` 时保存服务根地址，由运行层 `ConnectionConfig::chat_endpoint` 按协议解析出唯一的完整聊天请求路径（当前只适配 `openai-compatible`，追加 `/chat/completions`，尾随斜杠不重复，其余协议返回 `UnsupportedCapability`）。服务根地址不得本身已是 `/chat/completions` 结尾的完整路径，追加聊天路径后也不得超过地址长度上限（2048 字节），两者都在创建即拒绝，避免重复追加或写出无法绑定的连接。旧档内联端点一律按完整端点处理。
+
+**宿主命令。** 四条命令仍只从 main 窗口经 `prototype_dispatch` 进入，携带与其他业务命令相同的 `context`；`apiKey` 字段必须出现，取字符串或 null。
+
+```json
+{ "kind": "create_connection", "name": "DeepSeek", "protocol": "openai-compatible",
+  "endpoint": "https://api.deepseek.com", "endpointKind": "service_root",
+  "expectedConnectionsRevision": 1, "apiKey": "sk-synthetic-example" }
+{ "kind": "update_connection", "id": "conn-0123456789abcdef0123456789abcdef", "expectedVersion": 2,
+  "expectedConnectionsRevision": 4, "name": "DeepSeek", "protocol": "openai-compatible",
+  "endpoint": "https://api.deepseek.com/v1", "endpointKind": "service_root", "apiKey": "" }
+{ "kind": "delete_connection", "id": "conn-0123456789abcdef0123456789abcdef", "expectedVersion": 3,
+  "expectedConnectionsRevision": 5 }
+{ "kind": "bind_chat_usage", "connectionId": "conn-0123456789abcdef0123456789abcdef",
+  "expectedConnectionVersion": 2, "model": "deepseek-flash",
+  "parameters": [ { "name": "max_tokens", "kind": "integer", "value": "512" },
+                  { "name": "temperature", "kind": "number", "value": 0.3 } ],
+  "persona": "合成人设", "allowTransmission": false }
+```
+
+- `create_connection`：标识由存储签发（`conn-` 加 32 位十六进制），调用方不提供；`apiKey` 为非空字符串时设置本次进程凭据，null 或空串表示暂不设置。凭据按连接自身的协议、地址与地址种类保管，不以协议能否解析出聊天地址为条件。只改动连接目录，不签发 `buddyCommit`。
+- `update_connection`：按连接版本与目录修订做 CAS。地址、协议或地址种类变化时 `apiKey` 为 null 被拒绝，不把旧凭据发往新地址；空串清除、字符串替换。引用该连接的伙伴随之推进模型配置版本并按新地址重新绑定，请求地址变化或清除 Key 时它们的发送许可被收回；有引用伙伴存在在途请求、或任一引用用途（包括尚未加载的伙伴）解析不出合法聊天地址时整次编辑不执行。推进了档案版本时签发 `buddyCommit.kind = update_connection`。
+- `delete_connection` 在仍有伙伴聊天引用时返回 `connection_in_use`。错误信息与快照 `connections[].usedBy` 列出全部引用位置。C1 通过改绑释放引用。如果这是目录里唯一的连接，先新建替代连接，再逐一改绑列出的伙伴。引用归零后可删除，宿主同时清除该连接的进程凭据。
+- `bind_chat_usage`：把 `context` 指定的当前伙伴的聊天用途绑定到连接，模型与参数只属于这位伙伴，`persona` 随同一次提交写入档案。`expectedConnectionVersion` 必填，取用户选中连接时快照里的 `connections[].version`：未被引用的连接改址只推进连接版本、不推进任何伙伴修订，伙伴上下文的栅栏拦不住仍显示旧地址的表单，所以宿主与存储在任何提交之前都按这个字段复验，同一 ID 的版本不一致时返回 `connection_stale`，旧 ID 已删除时返回 `connection_not_found`（即使同名重建），两者均未执行，原绑定、许可与本次进程 Key 保持不变；复验先于发送许可的 Key 前置检查。`allowTransmission` 每次显式给出，为 true 时所引用的连接必须已有适用于其当前协议、地址与地址种类的本次进程 Key。协议解析不出聊天地址的连接在此以 `connection_protocol_unsupported` 拒绝。成功签发 `buddyCommit.kind = bind_chat_usage`。伙伴已引用连接时，旧的内联 `configure_model` 被拒绝，`select_preset` 只有重复选择当前连接是空操作、选择其他预设被拒绝（`usage_bound_to_connection`），不把连接用途覆盖回内联端点。
+
+参数线格式为 `{ name, kind, value }`，`kind` 取 `number | integer | boolean | text`；整数用十进制字符串，避免超出 JavaScript 安全整数范围丢精度。名称有序、不重复、至多 16 个；允许集合与范围沿用运行层预设扩展参数（`temperature`、`top_p`、`frequency_penalty`、`presence_penalty`、`max_tokens`、`seed`、`reasoning_effort`），未审核的参数拒绝而不静默忽略。
+
+**快照字段。** 主快照新增三个必填字段；撤权后目录为空、用途为 null。
+
+```json
+"connectionsRevision": 4,
+"connections": [ { "id": "conn-0123456789abcdef0123456789abcdef", "name": "DeepSeek",
+  "protocol": "openai-compatible", "endpoint": "https://api.deepseek.com",
+  "endpointKind": "service_root", "version": 2, "hasApiKey": true,
+  "usedBy": [ { "kind": "buddy_chat", "buddyId": "offline-companion", "buddyLabel": "离线验收伙伴" } ] } ],
+"chatUsage": { "source": "connection", "connectionId": "conn-0123456789abcdef0123456789abcdef",
+  "endpoint": "https://api.deepseek.com/chat/completions", "model": "deepseek-flash",
+  "parameters": [ { "name": "max_tokens", "kind": "integer", "value": "512" } ] }
+```
+
+`hasApiKey` 只报告本次进程是否持有凭据。`chatUsage` 是当前伙伴的用途（未配置模型为 null）；`source` 为 `connection` 或 `inline`，后者表示历史内联端点，此时 `connectionId` 为 null、`endpoint` 原样来自旧档。既有 `modelSettings.endpoint` 同步给出解析后的完整请求路径，`modelSettings.hasApiKey` 取当前用途实际使用的凭据来源。前端类型、命令构造器与严格解析在 `apps/moe-buddy-tauri/src/core/protocol.ts`、`apps/moe-buddy-tauri/src/core/snapshot.ts` 与 `apps/moe-buddy-tauri/src/core/types.ts`，字段清单由 `apps/moe-buddy-tauri/src/core/contract-fixture.json` 冻结；缺字段或出现未知字段仍整份拒绝。
+
+**凭据、许可与撤权。** Key 归连接所有，只存在于宿主进程内存，并与录入时连接自身的协议、服务地址与地址种类一起保管；连接任一项变化后旧 Key 自动失效，不会被发往新地址，目录已发布而档案未完成的情形也一样（此时范围已变的凭据立即作废，随失败命令提交的新 Key 不保存；宿主缓存的模型设置与 Key 镜像按存储现状重新解析，`modelSettings.hasApiKey` 与 `connections[].hasApiKey` 一并报告为 false）。协议能否解析出聊天地址不参与凭据保管：非聊天协议的服务根地址等合法连接照常保存、轮换与清除 Key，`connections[].hasApiKey` 如实报告；聊天适用性在绑定用途或发送时单独检查，解析不出聊天地址即拒绝。发送许可以伙伴为单位、绑定连接的确切范围，并以可用的 Key 为前提：清除 Key 会收回全部引用伙伴的许可，连接用途在发送受理前复验可用 Key，缺失时以 `api_key_required` 拒绝且不登记本轮。重开应用恢复连接目录与各伙伴的模型、参数，Key 与许可一律不恢复；撤权清空全部连接凭据，快照中的连接目录与用途一并清空，此后的连接命令一律以 `authorization_revoked` 拒绝。快照、存档与下文样例都不含 Key 正文；在使用处复制粘贴只应包含连接 ID、模型与参数，凭据始终由原连接在本次进程提供。
+
+**错误码。** 以下拒绝均为 `not_executed`：`connection_invalid`（名称、协议、地址或地址种类不合法）、`connection_context_stale`（目录修订已变化）、`connection_stale`（同一连接 ID 的版本已变化；`update_connection`、`delete_connection` 与 `bind_chat_usage` 都按发起时看到的连接版本复验）、`connection_not_found`、`connection_in_use`（仍被引用）、`connections_full`（目录上限 64）、`connection_revision_exhausted`、`connection_protocol_unsupported`（协议解析不出聊天地址）、`invalid_parameters`（参数线格式不合法）、`unsupported_parameter`（不在允许集合或超出范围）、`usage_bound_to_connection`、`api_key_required`、`buddy_storage_unavailable`。沿用既有码：`model_configuration`、`buddy_context_stale`、`buddy_profile_stale`、`request_pending`、`authorization_revoked`；目录或档案发布结果为 `Published` / `Unknown` 时为 `buddy_storage_failed` 且处置 `unknown`，宿主同时收回发送许可并撤销生成资格。
+
+**工作台凭据边界。** C1 仅接入伙伴聊天用途。工作台的生成和助手共用宿主的凭据投影。伙伴改绑到应用连接后，这个投影报告 `credentialAvailable: false`，图片授权返回 `credential_unavailable`。旧内联档案沿用既有工作台授权流程。
+
+**存档格式与旧档兼容。** `connections.v1` 与 `buddies.v1` 同根并共用 `.buddies.lock`；目录单帧至多 256 KiB，经 `connections.pending` 同步后改名发布。涉及两份文件的提交固定先发布目录、后发布档案，已发布的档案永不引用未发布的连接；目录已发布而档案未完成时，引用伙伴的实例被封闭而不是沿用旧地址。任一 pending 文件存在、连接文件缺失而档案仍有引用、或引用的连接不在目录中，都保留现场并拒绝打开。
+
+```json
+{ "version": 1, "revision": 4, "nextVersion": 5,
+  "connections": [ { "id": "conn-0123456789abcdef0123456789abcdef", "version": 2, "name": "DeepSeek",
+                     "protocol": "openai-compatible", "endpoint": "https://api.deepseek.com",
+                     "endpointKind": "service_root" } ] }
+```
+
+`buddies.v1` 载荷 v1（历史内联绑定 `{ endpoint, model, presetId }`）原样可读，打开不写任何文件；新提交一律写 v2，连接用途保存为 `{ connectionId, model, parameters }`，每个参数记为 `{ "kind": "number | integer | boolean | text", "value": … }`。两种载荷都不含凭据或发送许可。旧伙伴改用连接时，先以 `complete` 种类和 `modelSettings.endpoint` 新建连接，再 `bind_chat_usage`。
+
+**供 C3 使用的解析入口。** `AgentRuntime::dispatch_external` 交出的 `ExternalInput` 中，`endpoint()` 已是解析后的完整聊天请求路径（历史完整端点原样），`model()` 为用途模型，`parameters()` 为用途的受支持参数；`ExternalRequest::connection_id()` 给出本次请求引用的连接，宿主据此选择该连接的进程内 Key。`ChatApplication::chat_usage_settings()` 只读返回当前生效的非秘密用途配置。传输适配据此组装请求，不自行拼接或再追加路径。
+
+**验收对应。** 空目录新建连接、两个伙伴共用且参数独立、修改一方不影响另一方、重开恢复非秘密配置、编辑连接传播到全部引用伙伴、删除前列出引用、重开清除 Key 与许可、旧档（v1 载荷与含消息会话）仍可打开，以及绑定携带选中时的连接版本（未被引用的连接改址后，旧版本的绑定未执行且原绑定与许可不变），见 `crates/moe-desktop-adapters/tests/connection_catalog.rs` 与 `crates/moe-chat-app/tests/connection_usage.rs`；宿主命令、错误码、重开与回环核对实际请求路径，以及过期绑定表单、非聊天连接保存与轮换 Key、改址轮换后的实际请求头、目录单独发布后旧 Key 失效，见 `apps/moe-buddy-tauri/src-tauri/src/prototype.rs` 的连接测试。界面证据由 C2 提供。
+
+**聊天请求传输（C3，2026-11-28）。** 传输只按 `ExternalInput::endpoint()` 原样发出，不拼接或追加路径。JSON 请求体为 `model`（用途模型）、`messages`（人设作 `system`，每条获准私密记忆作一条 `user` 资料，随后是会话中的用户与助手事件，故第二轮请求含第一轮的用户消息与回复）、`stream: false`，以及用途的全部受支持参数：按类型保真，整数是 JSON 整数而不是线格式的十进制字符串，数值仍是数值，文本仍是字符串。用途未设 `max_tokens` 时沿用回复上限 2048。`model`、`messages`、`stream` 属宿主字段且最后写入，任何参数不能覆盖；参数允许集合已由运行层校验，传输只做编码，无法表示为 JSON 的取值在发送前以确定失败拒绝。Key 无法构成请求头时返回本地确定失败，回环收到零次请求，更换 Key 后可在原会话显式发送。状态映射：401/403 为确定失败（认证），其余 3xx/4xx（例如模型被拒）为确定失败（请求被拒），5xx、断连与不带可用文字的 2xx 为未知；重定向不跟随。每次调用只发一个请求，会话处于未知时应用拒绝新的发送。回环证据见 `crates/moe-desktop-adapters/src/transport.rs` 的测试（路径、参数类型与值、第二轮历史、拒发零连接、错误 Key、错误模型改正后显式重发、未知只到达一次、重定向不跟随）与 `apps/moe-buddy-tauri/src-tauri/src/prototype.rs` 的连接测试（完整宿主链路上的路径、连接 Bearer、参数正文、第二轮历史、`transmission_denied`/`api_key_required` 零连接、错误 Key 与错误模型的可定位提示、未知只交付一次并阻止重发）。真实服务的两轮对话验收属于 C4。
+
+### C2 连接测试与用途复制粘贴（2026-11-28）
+
+C1 的连接命令自本批起接入界面：「设置 · API 预设」维护连接目录，「伙伴 · 能力」用连接用途表单绑定连接并独立保存模型与参数，「对话」页展示当前连接并可显式测试。新增的宿主命令只有 `test_connection`；聊天传输按上文 C3 契约发送当前用途的参数。
+
+**宿主命令 `test_connection`。** 仍只从 main 窗口经 `prototype_dispatch` 进入，携带与其他业务命令相同的 `context`，字段清单由 `contract-fixture.json` 的 `connectionTestFields` 冻结。
+
+```json
+{ "kind": "test_connection", "id": "conn-0123456789abcdef0123456789abcdef",
+  "expectedVersion": 2, "expectedConnectionsRevision": 4,
+  "model": null, "parameters": [] }
+```
+
+- 只测试**已保存**的连接，按 `id + expectedVersion + expectedConnectionsRevision` 做与编辑、删除相同的复验。凭据由宿主取该连接本次进程的可用 Key（仍按连接自身的协议、地址与地址种类保管），没有可用 Key 时不带凭据探测。命令里没有任何 Key、人设、历史或许可字段。
+- `model` 必须出现（null 或字符串）。null 表示只探测连接本身，此时 `parameters` 必须为空；给出模型与参数时，先按与 `bind_chat_usage` 相同的规则校验，再探测这份用途是否被服务接受。
+- 探测只向解析出的聊天请求地址发送一条固定的最小请求：不带人设、获准记忆或会话历史，不登记聊天轮次，不写入原文，不改变任何伙伴的绑定、发送许可、管理稿或 `buddyCommit`，不落盘。带模型的探测把 `max_tokens` 封顶为 16，其余参数原样发送；探测只读取状态码，不读取响应体。
+- 命令只做校验与受理并立即返回，实际请求在后台线程执行，宿主循环轮询后把结论写入主快照。同一进程最多一个在途探测，在途期间的新请求以 `request_pending` 拒绝；受理新测试前先收走已到达但尚未轮询的回执，已经结束的探测不会继续挡住显式再测。探测不阻塞宿主循环。
+- 受理阶段的拒绝均为 `not_executed`：`authorization_revoked`、`buddy_storage_unavailable`、`connection_context_stale`、`connection_not_found`、`connection_stale`、`request_pending`、`connection_protocol_unsupported`、`connection_invalid`、`invalid_parameters`、`unsupported_parameter`、`model_configuration`。目录不可读沿用既有存储映射。
+- 回执到达时再复验一次：应用已撤权、连接已不在目录、连接版本或协议/地址/地址种类已变，结论丢弃且不发布。连接被更新或删除、目录发布结果为 `Published`/`Unknown`、撤权时，既有结论立即隐藏；实际在途的探测不受影响，宿主保留它的占位直到回执到达并处理，期间的新测试仍以 `request_pending` 拒绝，不会发出第二个 HTTP 请求，回执处理后才可显式再测。
+
+**快照字段 `connectionTest`。** 必填，取 null 或下列对象；撤权后必为 null，结构非法或指向目录中已不存在的连接版本的快照整份拒绝。
+
+```json
+"connectionTest": { "connectionId": "conn-0123456789abcdef0123456789abcdef",
+  "connectionVersion": 2, "model": null, "status": "rejected",
+  "httpStatus": 400, "elapsedMs": 320,
+  "message": "端点已响应，但未接受这次不带模型的探测；凭据与模型仍待验证，绑定模型后再测试。" }
+```
+
+- `status` 取 `pending | passed | unauthorized | rejected | server_error | unreachable`。`pending` 与 `unreachable` 没有状态码，其余结论必带 `httpStatus`。`message` 是宿主给出的固定安全说明，不含响应正文或 Key。
+- 只探测连接时，只有 2xx 记为 `passed`（服务可达并接受了探测），401/403 为 `unauthorized`，3xx 为 `rejected`（不跟随重定向），其余 4xx 同为 `rejected`：端点已响应，但没有接受这次不带模型的探测，凭据与模型仍待验证，不写成通过，`httpStatus` 保留实际状态码。5xx 为 `server_error`，连接失败或超时为 `unreachable`。带模型时只有 2xx 记为 `passed`，其余 4xx 为 `rejected`。探测只说明服务是否接受请求，不代表模型回复质量，真实对话验收属于 C4。
+- 界面把结论放在独立的状态条里，并写明测试对象与状态文字：设置页与能力页在对应连接或表单处，对话页在输入区上方，且只认连接版本、模型和参数均与已保存用途一致的结论。能力页草稿变化后，仍可识别的旧回执标为「上一次测试」，并列出当时的模型与参数。结论不进入消息流，不产生伙伴回复，也不授予发送许可。探测不改变业务状态，回包丢失或受理被拒只提示，不进入未知锁。
+
+**用途的复制粘贴。** 只在前端进行，不新增宿主命令。复制对象是当前伙伴**已保存**的连接用途，文本是固定键序的 JSON：`{ format: "moe-buddy.chat-usage", version: 1, connectionId, model, parameters }`。它只含连接引用、模型与参数；凭据始终由原连接在本次进程提供，人设属于伙伴档案，发送许可只属于被复制的那位伙伴，三者都不进入文本。
+
+- 粘贴由用户把文本粘入对话框后显式载入。解析按精确键集合进行：夹带 Key、人设、许可或任何未知字段，格式或版本不符，参数不在允许集合或超出范围的文本整体拒绝并说明原因，不静默忽略。
+- 载入时连接必须仍在当前目录中，`expectedConnectionVersion` 取此刻目录里的版本；人设保持当前伙伴自己的设置，发送许可回到关闭。载入只是把内容放进表单，保存仍是一次显式的 `bind_chat_usage`。
+- 系统剪贴板不可用时不假装复制成功：文本保持可见可选，由用户手动复制。
+
+**页面的并发与清场语义。** 连接编辑器、连接用途表单与历史内联表单同属 `presets` 面板的受保护管理草稿：任一有未保存编辑即受退出与切换保护；显式放弃、撤权、卸载与伙伴切换时一并丢弃并清空密码框。切换编辑对象时，各条连接的未保存草稿（含密码框）各自保留，切回即恢复，恢复时目录修订取当时的值、连接版本仍是打开草稿时看到的值。用途表单在选中或重新选择连接时清掉草稿里的发送许可；改模型且尚未主动确认时同样取消。即使选回已绑定的连接，后台刷新也保留用户显式选中时的版本。连接被更新后，表单保留草稿与选中时捕获的版本，提交被 `connection_stale` 拒绝，只有用户点击「按当前连接重新选择」才换成当前版本。已引用连接的伙伴不再提供内联端点表单；连接没有可用 Key 时不能启用发送许可。
+
+**验收对应。** 地址与命令构造、参数线格式、用途复制文本的严格解析见 `apps/moe-buddy-tauri/tests/connectionForms.test.cjs` 与 `connections.test.cjs`；选中→连接被更新→提交被拒绝且草稿保留、第二位伙伴粘贴后独立修改且原伙伴不变、复制文本不含 Key、测试结论不进入消息流、空目录新建与保存失败保留输入见 `connectionUsage.test.cjs` 与 `v2Presets.test.cjs`；宿主侧的受理、单飞、实际回环结论与结果丢弃见 `apps/moe-buddy-tauri/src-tauri/src/prototype.rs` 的连接测试与 `moe-desktop-adapters` 的 `connection_probe` 测试；其中无模型的 4xx 记为 `rejected` 且保留状态码，改址、删除、撤权与不确定提交后结果立即隐藏而在途占位保留，由持住请求的阻塞回环证明期间重测不发出第二个请求、回执处理后可显式再测。
 
 ## A 会话生命周期施工契约（2026-10-18）
 
@@ -146,15 +654,15 @@ D交付时将会话新建/切换/归档与有界轮转留给阶段A，没有通�
 
 桌面设置只保存端点、模型、人设；API Key 与发送许可不落盘，重启重新输入／确认。文件系统存储不等于加密；此版不安装系统凭据库。实际服务验收仍需真实端点与凭据，回环结果不作替代。
 
-> 更新：2026-10-18。本文统一维护预设、可信入口、流程执行、短期暂存、回收/文件恢复、Hooks 与可见运行日志设计。G0–G5 及流程执行第一版已实现离线范围；聊天应用已接统一七阶段工作流与绑定票据的外部完成回调；日志模块仅完成设计，真实 HTTP、模型传输、闲时学习提交和平台接线暂停。两项留存修复已体现在快照与文件契约中，v1 磁盘格式不变；证据及架构意见见 [审核记录](REVIEW.md)。
+> 更新：2026-10-18。本文统一维护预设、可信入口、流程执行、短期暂存、回收/文件恢复、Hooks 与可见运行日志设计。G0–G5 及流程执行第一版已实现离线范围；聊天应用已接统一七阶段工作流与绑定票据的外部完成回调，聊天 HTTP/模型请求传输适配已在桌面宿主接线并经回环验证，真实模型服务联调、闲时学习提交与平台接线暂停。可见运行日志首批纯内存契约已交付，产品阶段 D 已在聊天应用接入应用诊断入口；查看端缓存租约、独立查看器 GUI、文件持久化与导出仍未实现。两项留存修复已体现在快照与文件契约中，v1 磁盘格式不变；证据及架构意见见 [审核记录](REVIEW.md)。
 
 ## 导航
 
-- [产品边界](#产品边界)、[预设与统一离线入口](#预设与统一离线入口)（I）、[程序流程执行层](#程序流程执行层)、[会话与暂存](#会话与暂存)（S）。
+- [产品边界](#产品边界)、[预设与统一离线入口](#预设与统一离线入口)（I）、[程序流程执行层](#程序流程执行层)、[会话与暂存](#会话与暂存)（S）、[应用级连接预设与用途配置](#c1-应用级连接预设与用途配置契约2026-11-28)（C1）、[连接测试与用途复制粘贴](#c2-连接测试与用途复制粘贴2026-11-28)（C2）。
 - [原文生命周期](#原文生命周期)（G3）、[运行快照](#运行快照)（R）、[本地原文存储](#本地原文存储)（F）、[Hooks 适配](#hooks-适配)（G5）。
-- [可见运行日志](#可见运行日志)（L，设计待实现）：后台消息、错误与运行时间线的受控只读视图。
+- [可见运行日志](#可见运行日志)（L，首批纯内存契约已交付，D 已接入聊天应用诊断入口；查看器 GUI、文件与导出未实现）：后台消息、错误与运行时间线的受控只读视图。
 - 编号前缀用于区分契约组，不是新增阶段；公开签名/示例还可查 [运行层 API](../crates/moe-agent-runtime/README.md) 和 [CLI API](../crates/moe-cli-hooks/README.md)。
-- UI 调用中心的分层与生命周期由 [UI 框架契约](AGENT-MEMORY-PLAN.md#u1-冻结契约) 维护，公开入口见 [ui-core](../crates/moe-ui-core/README.md)。U1 只管理逻辑面板与有界展示驱动，不替代本文件中的业务授权、版本、提交或日志查看租约；尚未接入真实预设/日志管理面板。
+- UI 调用中心的分层与生命周期由 [UI 框架契约](AGENT-MEMORY-PLAN.md#u1-冻结契约) 维护，公开入口见 [ui-core](../crates/moe-ui-core/README.md)。U1 只管理逻辑面板与有界展示驱动，不替代本文件中的业务授权、版本、提交或日志查看租约；产品阶段 D 已在应用与宿主接入预设、记忆和诊断面板。
 
 ## 产品边界
 
@@ -189,7 +697,8 @@ D交付时将会话新建/切换/归档与有界轮转留给阶段A，没有通�
 - 预设变更使用版本检查，失败不改变状态；删除再建不能复用版本造成 ABA。提供只读解析结果，包含实际命中的预设及版本，不生成上游请求或传输授权。
 - 端点只允许严格校验的 HTTPS 地址或字面回环 HTTP 地址；拒绝 URL 凭据、查询、fragment、控制字符和含混 authority。端点合法不等于获准联网，不做 DNS 或可用性探测。
 - 扩展参数使用显式允许集合及类型/范围校验；不支持任意嵌套 JSON。身份、上下文、模型、messages、tools、stream、headers、端点和鉴权等宿主字段不得被扩展参数覆盖。未审核的参数拒绝，不静默忽略。
-- 当前没有供应商密钥保存/导出、协议 payload 合并或自动检查；这些保持后续适配范围，不借配置扩张传输权限。
+- 当前没有供应商密钥保存/导出、任意协议 payload 合并或自动检查；聊天传输只按上文 C3 契约组装固定的 OpenAI 兼容请求体，其余保持后续适配范围，不借配置扩张传输权限。
+- 应用级连接预设与伙伴用途配置自 2026-11-28 起按 [C1 契约](#c1-应用级连接预设与用途配置契约2026-11-28) 执行：连接不再拥有模型与参数，这两者属于各使用处。
 
 #### I.2.2 可信入口
 
@@ -839,7 +1348,7 @@ pub fn sweep_expired(&self, now_ms: u64, retention: &RawRetention)
 - `LogAccess` 由授权服务创建，绑定主体、实例/宿主域、许可类别、最高详细度、授权版本和有效期；服务对每次读取复验当前许可，不只校验查询参数。首版查看许可仅支持域、类别和详细度粒度，运行 ID 只是域内筛选条件，不授予或细分权限。重启不恢复活许可。
 - 文件、终端与将来桌面壳属于宿主适配边界。首个内存实现不新建空适配 crate；若以后需要跨宿主持久化，再单独评审适配归属、依赖和磁盘格式。
 
-首批可映射点如下；现有代码尚未产生这些诊断事件，不为尚未接通的能力虚构“已执行”记录。
+首批可映射点如下；首批交付时现有代码尚未产生这些诊断事件，不为尚未接通的能力虚构“已执行”记录。后续接线（含产品阶段 D 的应用诊断入口）按同一封闭事件类型与边界裁决记录。
 
 | 现有边界 | 可记录的安全事件 | 不得推导的事实 |
 | --- | --- | --- |
@@ -922,7 +1431,7 @@ pub fn sweep_expired(&self, now_ms: u64, retention: &RawRetention)
 | 故障独立性 | 注入诊断拒收和将来的文件故障，业务回执保持原样；stdout 协议字节不受污染。Hook 部分写出、flush 失败、写出后授权失效均不能仅因 `Err` 映射成确定未写出；无精确回执保持未知，且不得自动重发。 |
 | 查看体验 | 加载、空、拒绝、降级、缺口、到期、撤销各有状态；暂停不抢滚动/焦点，清屏不冒充删除，键盘与非颜色级别提示可用。暂停/断连期间到期或撤权时停止展示并清理缓存；通知缺失时以显式租约上限封闭旧展示，未复验不能续租。 |
 
-首批施工已按用户明确授权交付纯内存契约，配置仍只由宿主显式提供；离线夹具中的主体、域、级别和预算不构成生产授权。持久化、导出、桌面查看器与实际业务接线必须另行明确范围，不与 R4 或暂停阶段捆绑开工，也没有自动启动的后续日志阶段。
+首批施工已按用户明确授权交付纯内存契约，配置仍只由宿主显式提供；离线夹具中的主体、域、级别和预算不构成生产授权。持久化、导出与桌面查看器必须另行明确范围；应用诊断入口已由产品阶段 D 在聊天应用与 Tauri 宿主接入（有界投影与查询），此首批之外的新采集边界仍须单独授权，不与 R4 或暂停阶段捆绑开工，也没有自动启动的后续日志阶段。
 
 ### L.9 首批内存实现与限制
 
@@ -931,7 +1440,7 @@ pub fn sweep_expired(&self, now_ms: u64, retention: &RawRetention)
 - 容量按精确域×类别×详细度预分区；事件环槽可复用，运行登记和每查看授权的别名映射是重配置前的累计额度，到限明确拒收/拒读，不承诺无限尾随。cursor 额度独立于其他主体，查询同步串行且仅支持并发预算 1；实际 `Vec::capacity`、固定结构及保守分配开销计费，不声称测量平台分配器元数据或操作系统峰值。
 - `query_into` 支持类别、级别、来源、事件码、单调时间半开区间、1–96 UTF-8 字节安全模板/事件码搜索及正反向分页；搜索拒绝控制字符、ASCII 大小写不敏感，不匹配原始内容。cursor 固定获准分区高水位并绑定所有过滤条件，追加不改变历史快照，淘汰显式返回 `Gap::Possible` 而不猜测缺失数量。跨分区排序按受理顺序，内部顺序由有界分区序号在 u128 中求和生成，不增加能被隐藏分区耗尽的共享序号预算，也不对外暴露它。
 - `list_runs_into` 与 `inspect_run_alias_into` 只使用当前许可内的事件及别名；业务/传输分别采用各自最新证据，没有回执即未知。可见分区的淘汰、拒收或省略均保守标记证据不完整，可能连带影响同域其他可见运行，但隐藏分区不影响该状态。运行别名可跨获准分区关联且仅在原授权视图中解析；所有读取错误清空输出切片，不发布占位别名。
-- 本批没有重复告警合并、优先级预留、查看端缓存租约/缓存管理、GUI、文件、终端、导出或业务边界采集；不把合成事件当作真实 Agent、Hook 或模型执行。DTO 交付不保证既有副本即时清除，后续查看器仍须独立实现 L.4/L.6 的租约及内存上限。验证证据由 [审核记录](REVIEW.md#可见运行日志首批内存交付2026-10-13) 维护。
+- 本批没有重复告警合并、优先级预留、查看端缓存租约/缓存管理、GUI、文件、终端、导出或业务边界采集；不把合成事件当作真实 Agent、Hook 或模型执行。后续产品阶段 D 已在聊天应用与 Tauri 宿主接入应用诊断入口（有界投影与查询），查看端缓存租约、独立查看器 GUI、文件、终端与导出仍未实现。DTO 交付不保证既有副本即时清除，后续查看器仍须独立实现 L.4/L.6 的租约及内存上限。验证证据由 [审核记录](REVIEW.md#可见运行日志首批内存交付2026-10-13) 维护。
 
 ## Hooks 适配
 

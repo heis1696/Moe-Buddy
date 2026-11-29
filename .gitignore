@@ -1,6 +1,9 @@
 /target/
+/builds/
 /apps/moe-buddy-tauri/dist/
+/apps/moe-buddy-workbench/dist/
 /apps/moe-buddy-tauri/src-tauri/gen/
+node_modules/
 /scripts/__pycache__/
 /.agentdeck-worktrees/
 /.agentdeck-reports/
@@ -12,3 +15,4 @@
 !.env.example
 .DS_Store
 Thumbs.db
+*.lnk

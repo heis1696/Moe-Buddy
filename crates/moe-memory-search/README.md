@@ -196,7 +196,7 @@ cargo run -p moe-memory-search --example embedding_check --locked --offline -- -
 
 该入口的宿主在每个 `now_ms()` 检查点动态采样系统时钟，不使用固定时间的 `LocalSearchHost` 冒充真实在途时钟。128 字符/16 重叠/1024 UTF-8 字节只是保守分块/长度拒绝规则，**不是 tokenizer 或远端无截断证明**；即使真实质量达标，也明确输出 tokenizer 和整体未验证边界，不能宣布完整 R4/RAG 通过。
 
-标准测试仅计算指标、运行关键词和使用明确的回环人工向量/重排桩：已知关键词结果固定为 Hit@5 17/32、释义 1/16、无相关空集 7/8、NDCG@5 0.531250；真实 Hybrid/rerank 的对应值尚未取得。常量人工向量必须不能过质量门，Required rerank 故障不能返回降级摘要。完整安全回归与实际验证记录见 [REVIEW](../../docs/REVIEW.md#r4-离线工程与最终复核2026-10-13)。
+标准测试仅计算指标、运行关键词和使用明确的回环人工向量/重排桩：已知关键词结果固定为 Hit@5 17/32、释义 1/16、无相关空集 7/8、NDCG@5 0.531250；真实 Hybrid/rerank 的对应值尚未取得。常量人工向量必须不能过质量门，Required rerank 故障不能返回降级摘要。完整安全回归与实际验证记录见 [REVIEW](../../docs/REVIEW.md#rag-离线工程r0r4真实门未验证)。
 
 ## R4 合成规模基准
 
@@ -219,4 +219,4 @@ cargo run -p moe-memory-search --example scan_bench --locked --offline -- 100
 
 完整快照经同目录 `create_new` 临时文件、写入、文件同步和 rename 替换；Unix 另尝试目录同步。Windows 目标占用或替换受限时可失败并保留旧可验证快照，未宣称跨平台绝对原子/断电耐久。既有 `.pending` 不覆盖、不删除；本次创建的临时文件失败时按单文件清理。`clear_file_cache` 只删除固定缓存文件，不递归处理目录、权威根、journal 或备份；删除不等于物理擦除。
 
-总体批次与未验证边界见 [MEMORY](../../docs/MEMORY.md#rag-检索扩展分批施工)、[REVIEW](../../docs/REVIEW.md#r2-交付记录混合检索和索引生命周期2026-10-12)。
+总体批次与未验证边界见 [MEMORY](../../docs/MEMORY.md#rag-检索扩展分批施工)、[REVIEW](../../docs/REVIEW.md#rag-离线工程r0r4真实门未验证)。
